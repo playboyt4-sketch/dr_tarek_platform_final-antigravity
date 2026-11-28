@@ -25,6 +25,7 @@ class VideoPlayerLayout extends StatelessWidget {
   final bool isPreparing;
   final bool isDownloaded;
   final double downloadProgress;
+  final Color offlineAccentColor;
 
   /// Watermark text to display (defaults to controller.userId if omitted).
   final String? watermarkText;
@@ -47,6 +48,7 @@ class VideoPlayerLayout extends StatelessWidget {
     this.isPreparing = false,
     this.isDownloaded = false,
     this.downloadProgress = 0.0,
+    this.offlineAccentColor = const Color(0xFF10B981),
     this.watermarkText,
     this.sectionButtonLabel = 'Lectures',
     super.key,
@@ -101,6 +103,7 @@ class VideoPlayerLayout extends StatelessWidget {
             isPreparing: isPreparing,
             isDownloaded: isDownloaded,
             downloadProgress: downloadProgress,
+            offlineAccentColor: offlineAccentColor,
             sectionButtonLabel: sectionButtonLabel,
           ),
         ],

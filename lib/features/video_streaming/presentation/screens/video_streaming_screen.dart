@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/theme/app_colors.dart';
 import '../../../subject_navigation/domain/entities/subject_learning_entities.dart';
 import '../../../subject_navigation/presentation/providers/subject_navigation_providers.dart';
 import '../../../subject_navigation/presentation/widgets/lecture_download_button.dart';
@@ -302,6 +303,20 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
               planId: subscription.planId,
               features: planFeatures,
             );
+        final String planIdLower =
+            (subscription?.planId ?? '').trim().toLowerCase();
+        final bool isMaxPlan = planIdLower.endsWith('_max') ||
+            planIdLower == 'max' ||
+            planIdLower == 'maximum';
+        final Color offlineGradientStart = isMaxPlan
+            ? AppColors.avatarBadgeMaxStart
+            : AppColors.avatarBadgeProStart;
+        final Color offlineGradientEnd = isMaxPlan
+            ? AppColors.avatarBadgeMaxEnd
+            : AppColors.avatarBadgeProEnd;
+        final Color offlineAccent = isMaxPlan
+            ? AppColors.avatarBadgeMaxStart
+            : AppColors.avatarBadgeProEnd;
 
         return Scaffold(
           backgroundColor: Colors.black,
@@ -319,6 +334,7 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
                 isPreparing: downloadState.isPreparing,
                 isDownloaded: downloadState.isDownloaded,
                 downloadProgress: downloadState.progress,
+                offlineAccentColor: offlineAccent,
                 onBack: () {
                   Navigator.pop(context);
                 },
@@ -430,8 +446,10 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
               ),
               if (_controller!.isPlayingOffline)
                 Positioned(
-                  top: MediaQuery.paddingOf(context).top + 12,
-                  right: MediaQuery.paddingOf(context).right + 16,
+                  // Positioned to the left of the top-right Quality pill in
+                  // VideoHeader so it never overlaps Auto/720p/1080p.
+                  top: MediaQuery.paddingOf(context).top + 18,
+                  right: MediaQuery.paddingOf(context).right + 110,
                   child: IgnorePointer(
                     child: Container(
                       key: const ValueKey('player_offline_mode_badge'),
@@ -440,9 +458,18 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
                         vertical: 5,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xD9065F46),
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            offlineGradientStart.withValues(alpha: 0.92),
+                            offlineGradientEnd.withValues(alpha: 0.92),
+                          ],
+                        ),
                         borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: const Color(0xFF34D399)),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.55),
+                        ),
                       ),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,

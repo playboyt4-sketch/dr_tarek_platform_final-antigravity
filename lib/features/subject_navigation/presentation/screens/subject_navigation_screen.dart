@@ -1141,6 +1141,18 @@ class _LectureCard extends ConsumerWidget {
             (map[lecture.id]?.isVideo == true),
       ),
     );
+    final subjectPlanKey = ref.watch(
+      dashboardSubjectsProvider.select(
+        (asyncList) => asyncList.asData?.value
+            .cast<DashboardSubject?>()
+            .firstWhere((s) => s?.id == subjectId, orElse: () => null)
+            ?.planKey,
+      ),
+    );
+    final planLower = (subjectPlanKey ?? '').trim().toLowerCase();
+    final isMaxPlan = planLower.endsWith('_max') ||
+        planLower == 'max' ||
+        planLower == 'maximum';
     final effectiveDuration =
         lecture.duration ?? mediaDuration ?? cachedDuration;
     final durationText = _formatDuration(effectiveDuration);
@@ -1198,10 +1210,22 @@ class _LectureCard extends ConsumerWidget {
                                   vertical: context.rsV(3),
                                 ),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xD9065F46),
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: isMaxPlan
+                                        ? const [
+                                            AppColors.avatarBadgeMaxStart,
+                                            AppColors.avatarBadgeMaxEnd,
+                                          ]
+                                        : const [
+                                            AppColors.avatarBadgeProStart,
+                                            AppColors.avatarBadgeProEnd,
+                                          ],
+                                  ),
                                   borderRadius: BorderRadius.circular(999),
                                   border: Border.all(
-                                    color: const Color(0xFF34D399),
+                                    color: Colors.white.withValues(alpha: 0.55),
                                   ),
                                 ),
                                 child: Row(

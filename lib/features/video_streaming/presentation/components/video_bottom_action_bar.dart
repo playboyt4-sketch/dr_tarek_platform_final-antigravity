@@ -16,6 +16,7 @@ class VideoBottomActionBar extends StatelessWidget {
   final bool isPreparing;
   final bool isDownloaded;
   final double downloadProgress;
+  final Color offlineAccentColor;
 
   /// Section-aware label for the leftmost toolbar button
   /// (Lectures / Revisions / Finals / Online), resolved by the screen from
@@ -34,6 +35,7 @@ class VideoBottomActionBar extends StatelessWidget {
     this.isPreparing = false,
     this.isDownloaded = false,
     this.downloadProgress = 0.0,
+    this.offlineAccentColor = const Color(0xFF10B981),
     this.sectionButtonLabel = 'Lectures',
     super.key,
   });
@@ -279,7 +281,7 @@ class VideoBottomActionBar extends StatelessWidget {
           children: [
             Icon(
               Icons.offline_pin_rounded,
-              color: const Color(0xFF10B981),
+              color: offlineAccentColor,
               size: context.rsFont(18),
             ),
             SizedBox(width: context.rs(6)),
@@ -287,7 +289,7 @@ class VideoBottomActionBar extends StatelessWidget {
               'Offline Mode',
               style: TextStyle(
                 fontFamily: AppFontFamilies.googleSansFlex,
-                color: const Color(0xFF10B981),
+                color: offlineAccentColor,
                 fontSize: context.rsFont(13),
                 fontWeight: FontWeight.w700,
               ),
@@ -301,28 +303,25 @@ class VideoBottomActionBar extends StatelessWidget {
       key: const ValueKey('player_offline_mode_btn'),
       onTap: onDownloadTap,
       behavior: HitTestBehavior.opaque,
-      child: Opacity(
-        opacity: 0.85,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.offline_pin_outlined,
-              color: Colors.white,
-              size: context.rsFont(18),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.offline_pin_outlined,
+            color: offlineAccentColor,
+            size: context.rsFont(18),
+          ),
+          SizedBox(width: context.rs(6)),
+          Text(
+            'Offline Mode',
+            style: TextStyle(
+              fontFamily: AppFontFamilies.googleSansFlex,
+              color: offlineAccentColor,
+              fontSize: context.rsFont(13),
+              fontWeight: FontWeight.w600,
             ),
-            SizedBox(width: context.rs(6)),
-            Text(
-              'Offline Mode',
-              style: TextStyle(
-                fontFamily: AppFontFamilies.googleSansFlex,
-                color: Colors.white,
-                fontSize: context.rsFont(13),
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

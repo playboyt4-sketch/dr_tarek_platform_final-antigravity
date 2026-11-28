@@ -27,6 +27,7 @@ class VideoOverlayControls extends StatelessWidget {
   final bool isPreparing;
   final bool isDownloaded;
   final double downloadProgress;
+  final Color offlineAccentColor;
 
   /// Section-aware toolbar label (Lectures / Revisions / Finals / Online).
   final String sectionButtonLabel;
@@ -46,6 +47,7 @@ class VideoOverlayControls extends StatelessWidget {
     this.isPreparing = false,
     this.isDownloaded = false,
     this.downloadProgress = 0.0,
+    this.offlineAccentColor = const Color(0xFF10B981),
     this.sectionButtonLabel = 'Lectures',
     super.key,
   });
@@ -135,6 +137,7 @@ class VideoOverlayControls extends StatelessWidget {
                 isPreparing: isPreparing,
                 isDownloaded: isDownloaded,
                 downloadProgress: downloadProgress,
+                offlineAccentColor: offlineAccentColor,
                 sectionButtonLabel: sectionButtonLabel,
               ),
             ],
