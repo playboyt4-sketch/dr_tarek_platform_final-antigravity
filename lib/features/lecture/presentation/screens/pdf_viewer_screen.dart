@@ -985,11 +985,6 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
             pageLabel: _totalPages > 0 ? '${_currentPage + 1}/$_totalPages' : null,
             onCloseTap: widget.onClose,
             onMenuTap: () => _showMainMenu(context),
-            onDownloadTap: (_downloadChecked && _canDownload)
-                ? (_isOfflineEnabled
-                    ? () => _showToast('الملف محفوظ بالفعل للمذاكرة بدون إنترنت.')
-                    : _download)
-                : null,
             isOfflineEnabled: _isOfflineEnabled,
             child: bodyFuture,
           );
@@ -1033,17 +1028,6 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
           onPressed: () => Navigator.of(context).maybePop(),
         ),
         actions: [
-          if (_downloadChecked && _canDownload)
-            IconButton(
-              icon: Icon(
-                _isOfflineEnabled ? Icons.check_circle : Icons.download_outlined,
-                color: _isOfflineEnabled ? const Color(0xFF10B981) : Colors.black87,
-              ),
-              tooltip: _isOfflineEnabled ? 'تم التحميل أوفلاين' : 'تحميل PDF للمذاكرة بدون إنترنت',
-              onPressed: _isOfflineEnabled
-                  ? () => _showToast('الملف محفوظ بالفعل للمذاكرة بدون إنترنت.')
-                  : _download,
-            ),
           IconButton(
             icon: const Icon(Icons.menu, color: Colors.black87),
             onPressed: () => _showMainMenu(context),
@@ -1186,44 +1170,6 @@ class PdfViewerMainMenuSheet extends StatelessWidget {
                   style: TextStyle(fontWeight: FontWeight.w500),
                 ),
                 onTap: onNotesTap,
-              ),
-              const Divider(color: Color(0xFFe5e7eb)),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Expanded(
-                      child: Row(
-                        children: [
-                          Icon(Icons.offline_pin_outlined, color: Color(0xFF6b7280)),
-                          SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Offline mode',
-                                  style: TextStyle(fontWeight: FontWeight.w500, fontSize: 15),
-                                ),
-                                Text(
-                                  'متاح داخل التطبيق فقط',
-                                  style: TextStyle(color: Color(0xFF6b7280), fontSize: 11),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Switch(
-                      value: isOfflineEnabled,
-                      activeThumbColor: const Color(0xFF10b981),
-                      activeTrackColor: const Color(0xFF10b981).withValues(alpha: 0.5),
-                      onChanged: onOfflineChanged,
-                    ),
-                  ],
-                ),
               ),
             ],
           ),

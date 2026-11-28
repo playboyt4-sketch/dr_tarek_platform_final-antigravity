@@ -222,8 +222,10 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
   static const String _expiryPrefPrefix = 'offline_lecture_vexp_';
   static const String _subjectPrefPrefix = 'offline_lecture_vsubj_';
   static const String _docsManifestPrefPrefix = 'offline_lecture_docs_';
+  static const String _bundleV2MigratedKey = 'offline_bundle_v2_migrated';
   static const String _vaultDirName = '.dr_tarek_vault';
   static const String _videosDirName = 'videos';
+  static const String _attachmentsDirName = 'attachments';
 
   final Map<String, Future<VideoDownloadActionOutcome>> _inFlight =
       <String, Future<VideoDownloadActionOutcome>>{};
@@ -240,6 +242,33 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
     return dir;
   }
 
+  static Future<Directory> _getAttachmentsRoot() async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(appDir.path, _vaultDirName, _attachmentsDirName));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  /// One-time migration: clears legacy v1 video-only offline downloads that
+  /// were saved before PDF/attachment bundling landed so students can re-save
+  /// the complete lecture bundle (video + PDFs + attachments) cleanly.
+  static Future<void> _ensureV2BundleMigration(SharedPreferences prefs) async {
+    if (prefs.getBool(_bundleV2MigratedKey) == true) return;
+    final legacyLectureIds = prefs
+        .getKeys()
+        .where((k) => k.startsWith(_prefPrefix))
+        .map((k) => k.substring(_prefPrefix.length))
+        .toList(growable: false);
+    for (final lecId in legacyLectureIds) {
+      if (prefs.getString('$_docsManifestPrefPrefix$lecId') == null) {
+        await _purgeVideoFilesForLecture(prefs, lecId);
+      }
+    }
+    await prefs.setBool(_bundleV2MigratedKey, true);
+  }
+
   /// Resolves a valid, non-expired offline MP4 file path for [lectureId],
   /// returning `null` (and cleaning stale metadata) when missing or expired.
   static Future<String?> resolveValidOfflineVideoPath({
@@ -249,6 +278,7 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
     if (kIsWeb) return null;
     try {
       final prefs = await SharedPreferences.getInstance();
+      await _ensureV2BundleMigration(prefs);
       final downloaded = prefs.getBool('$_prefPrefix$lectureId') ?? false;
       final kind = prefs.getString('$_kindPrefPrefix$lectureId');
       final relPath = prefs.getString('$_relPathPrefPrefix$lectureId');
@@ -346,6 +376,7 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
     if (state[lectureId]?.isDownloading == true) return;
     try {
       final prefs = await SharedPreferences.getInstance();
+      await _ensureV2BundleMigration(prefs);
       final downloaded = prefs.getBool('$_prefPrefix$lectureId') ?? false;
       final resId = prefs.getString('$_resourcePrefPrefix$lectureId');
       final kind = prefs.getString('$_kindPrefPrefix$lectureId');
@@ -632,47 +663,71 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
         final expiry =
             subscription.endDate ?? DateTime.now().add(const Duration(days: 30));
 
-        // Bundle all attached PDFs for this lecture into the encrypted offline
-        // vault so Offline Mode includes both the video AND its lecture PDF(s).
-        final attachedPdfs = LectureDocuments.fromResources(resources)
-            .where((d) => d.isPdf)
-            .toList(growable: false);
+        // Bundle ALL attached PDFs and lecture attachments into offline storage
+        // so Offline Mode includes the video + PDFs + any lecture attachments.
+        final attachedDocs = LectureDocuments.fromResources(resources);
         final savedDocsManifest = <Map<String, dynamic>>[];
-        if (attachedPdfs.isNotEmpty) {
-          try {
-            final drmRepo = await ref.read(drmRepositoryProvider.future);
-            final pdfSource = PdfRemoteDataSource();
-            for (final doc in attachedPdfs) {
+        if (attachedDocs.isNotEmpty) {
+          final drmRepo = await ref.read(drmRepositoryProvider.future);
+          final pdfSource = PdfRemoteDataSource();
+          for (final doc in attachedDocs) {
+            try {
+              PdfSignedUrlResult? urlResult;
               try {
-                final pdfUrlResult = await pdfSource
+                urlResult = await pdfSource
                     .getDownloadUrl(
                       doc.resourceId,
                       storageProvider: doc.storageProvider,
                     )
                     .timeout(const Duration(seconds: 20));
-                final pdfBytes = await _downloadSmallBytes(
-                  Uri.parse(pdfUrlResult.url),
-                  onProgress: (_) {},
-                );
+              } catch (_) {
+                // Fallback to view signed URL (uses `pdf.access`, which Pro/Max
+                // always have even when legacy `pdf.download` is not enabled).
+                urlResult = await pdfSource
+                    .getViewUrl(
+                      doc.resourceId,
+                      storageProvider: doc.storageProvider,
+                    )
+                    .timeout(const Duration(seconds: 20));
+              }
+
+              final docBytes = await _downloadSmallBytes(
+                Uri.parse(urlResult.url),
+                headers: doc.storageProvider == 'bunny'
+                    ? bunnyPlaybackHttpHeaders
+                    : const <String, String>{},
+                onProgress: (_) {},
+              );
+
+              if (doc.isPdf) {
                 await drmRepo.saveEncryptedFile(
                   subjectId: subjectId,
                   resourceId: doc.resourceId,
-                  plaintextBytes: pdfBytes,
+                  plaintextBytes: docBytes,
                   userId: userId,
-                  expiresAt: pdfUrlResult.expiresAt,
+                  expiresAt: urlResult.expiresAt,
                 );
-                savedDocsManifest.add(<String, dynamic>{
-                  'resourceId': doc.resourceId,
-                  'title': doc.title,
-                  'isPdf': true,
-                  'storageProvider': doc.storageProvider,
-                });
-              } catch (_) {
-                // Best-effort per PDF so a single broken attachment doesn't
-                // invalidate the already-downloaded video.
+              } else {
+                final attRoot = await _getAttachmentsRoot();
+                final attFile = File(
+                  p.join(attRoot.path, subjectId, '${lecture.id}_${doc.resourceId}'),
+                );
+                await attFile.parent.create(recursive: true);
+                await attFile.writeAsBytes(docBytes, flush: true);
               }
+
+              savedDocsManifest.add(<String, dynamic>{
+                'resourceId': doc.resourceId,
+                'title': doc.title,
+                'isPdf': doc.isPdf,
+                'storageProvider': doc.storageProvider,
+              });
+            } catch (e) {
+              debugPrint(
+                '[OfflineMode] Failed to bundle doc ${doc.resourceId}: $e',
+              );
             }
-          } catch (_) {}
+          }
         }
 
         await prefs.setBool('$_prefPrefix${lecture.id}', true);
@@ -946,6 +1001,7 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
 
   static Future<List<int>> _downloadSmallBytes(
     Uri url, {
+    Map<String, String> headers = const <String, String>{},
     required void Function(double progress) onProgress,
   }) async {
     final client = HttpClient()
@@ -954,6 +1010,7 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
       final request = await client
           .getUrl(url)
           .timeout(const Duration(seconds: 15));
+      headers.forEach(request.headers.set);
       final response = await request
           .close()
           .timeout(const Duration(seconds: 20));

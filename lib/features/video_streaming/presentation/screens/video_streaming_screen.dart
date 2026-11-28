@@ -444,7 +444,7 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
                   _scheduleHideControls();
                 },
               ),
-              if (_controller!.isPlayingOffline)
+              if (_controller!.isPlayingOffline || downloadState.isDownloaded)
                 Positioned(
                   // Positioned to the left of the top-right Quality pill in
                   // VideoHeader so it never overlaps Auto/720p/1080p.

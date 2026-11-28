@@ -120,7 +120,7 @@ void main() {
     expect(find.byType(SingleChildScrollView), findsOneWidget);
     expect(find.text('البحث والفهرس'), findsOneWidget);
     expect(find.text('الملاحظات الشخصية'), findsOneWidget);
-    expect(find.text('Offline mode'), findsOneWidget);
+    expect(find.text('Offline mode'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
