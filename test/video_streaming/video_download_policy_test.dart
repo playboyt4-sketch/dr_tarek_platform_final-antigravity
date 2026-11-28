@@ -8,6 +8,7 @@ import 'package:dr_tarek_platform/features/video_streaming/presentation/componen
 import 'package:dr_tarek_platform/features/video_streaming/presentation/controllers/video_playback_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _StubSourceGateway implements VideoSourceGateway {
   @override
@@ -272,6 +273,26 @@ void main() {
         );
         expect(find.text('Offline Mode'), findsOneWidget);
         expect(find.byIcon(Icons.offline_pin_rounded), findsOneWidget);
+      },
+    );
+
+    test(
+      'loadOfflineDocumentsForLecture restores bundled offline PDFs for a lecture',
+      () async {
+        SharedPreferences.setMockInitialValues(<String, Object>{
+          'offline_lecture_docs_lec-9':
+              '[{"resourceId":"pdf-1","title":"ملزمة المحاضرة","isPdf":true,"storageProvider":"firebase"}]',
+        });
+
+        final docs = await VideoDownloadController.loadOfflineDocumentsForLecture(
+          subjectId: 'sub-1',
+          lectureId: 'lec-9',
+        );
+
+        expect(docs, hasLength(1));
+        expect(docs.first.resourceId, 'pdf-1');
+        expect(docs.first.title, 'ملزمة المحاضرة');
+        expect(docs.first.isPdf, isTrue);
       },
     );
   });

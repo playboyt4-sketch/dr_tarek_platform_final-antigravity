@@ -335,66 +335,86 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
                   if (_controller == null) return;
                   final navigator = Navigator.of(context);
                   final messenger = ScaffoldMessenger.of(context);
-                  try {
-                    showDialog(
-                      context: context,
-                      barrierDismissible: false,
-                      builder: (_) => const Center(
-                        child: CircularProgressIndicator(),
-                      ),
-                    );
-
-                    final resources = await _controller!.sourceResolver
-                        .loadResources(_controller!.lectureId);
-
-                    if (mounted) {
-                      navigator.pop();
-                    }
-
-                    final documents = LectureDocuments.fromResources(resources);
-                    if (documents.isEmpty) {
-                      if (mounted) {
-                        messenger.showSnackBar(
-                          const SnackBar(
-                            content: Text('لا توجد ملفات متاحة لهذه المحاضرة.'),
-                          ),
-                        );
-                      }
-                      return;
-                    }
-
-                    // Float PDF directly over the full-screen playing video
-                    // without pushing a new screen or shrinking the player.
-                    if (documents.length == 1 && documents.single.isPdf) {
-                      if (mounted) {
-                        setState(() => _floatingPdf = documents.single);
-                      }
-                      return;
-                    }
-
-                    if (!mounted) return;
-                    await showLectureDocumentsSheet(
-                      this.context,
-                      documents: documents,
+                  List<OpenableLectureDocument> documents = const [];
+                  if (_controller!.isPlayingOffline) {
+                    documents = await VideoDownloadController
+                        .loadOfflineDocumentsForLecture(
                       subjectId: _controller!.subjectId,
                       lectureId: _controller!.lectureId,
-                      videoController: _controller,
-                      onOpenPdf: (doc) {
-                        if (mounted) {
-                          setState(() => _floatingPdf = doc);
-                        }
-                      },
                     );
-                  } catch (_) {
+                  } else {
+                    try {
+                      showDialog(
+                        context: context,
+                        barrierDismissible: false,
+                        builder: (_) => const Center(
+                          child: CircularProgressIndicator(),
+                        ),
+                      );
+
+                      final resources = await _controller!.sourceResolver
+                          .loadResources(_controller!.lectureId);
+
+                      if (mounted) {
+                        navigator.pop();
+                      }
+                      documents = LectureDocuments.fromResources(resources);
+                    } catch (_) {
+                      if (mounted) {
+                        navigator.pop();
+                      }
+                      // Fallback to bundled offline PDFs if network dropped.
+                      documents = await VideoDownloadController
+                          .loadOfflineDocumentsForLecture(
+                        subjectId: _controller!.subjectId,
+                        lectureId: _controller!.lectureId,
+                      );
+                      if (documents.isEmpty) {
+                        if (mounted) {
+                          messenger.showSnackBar(
+                            const SnackBar(
+                              content: Text('تعذر تحميل موارد المحاضرة.'),
+                            ),
+                          );
+                        }
+                        return;
+                      }
+                    }
+                  }
+
+                  if (documents.isEmpty) {
                     if (mounted) {
-                      navigator.pop();
                       messenger.showSnackBar(
                         const SnackBar(
-                          content: Text('تعذر تحميل موارد المحاضرة.'),
+                          content: Text('لا توجد ملفات متاحة لهذه المحاضرة.'),
                         ),
                       );
                     }
+                    return;
                   }
+
+                  // Float PDF directly over the full-screen playing video
+                  // without pushing a new screen or shrinking the player.
+                  if (documents.length == 1 && documents.single.isPdf) {
+                    if (mounted) {
+                      setState(() => _floatingPdf = documents.single);
+                    }
+                    return;
+                  }
+
+                  if (!mounted) return;
+                  await showLectureDocumentsSheet(
+                    this.context,
+                    documents: documents,
+                    subjectId: _controller!.subjectId,
+                    lectureId: _controller!.lectureId,
+                    videoController: _controller,
+                    onOpenPdf: (doc) {
+                      if (mounted) {
+                        setState(() => _floatingPdf = doc);
+                      }
+                    },
+                  );
                 },
                 onQualityTap: _showQualitySheet,
                 onBookmarkTap: _saveBookmark,

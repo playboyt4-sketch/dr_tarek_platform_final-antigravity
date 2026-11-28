@@ -734,6 +734,19 @@ class VideoPlaybackController extends ChangeNotifier {
     );
     selectedQuality = VideoQuality.auto;
 
+    // Restore bundled offline PDF availability so the PDF button remains
+    // visible in the player toolbar while watching in Offline Mode.
+    try {
+      final offlineDocs =
+          await VideoDownloadController.loadOfflineDocumentsForLecture(
+        subjectId: subjectId,
+        lectureId: lectureId,
+      );
+      hasDocuments = offlineDocs.isNotEmpty;
+    } catch (_) {
+      hasDocuments = false;
+    }
+
     PlaybackProgressRecord? resumeRecord;
     try {
       resumeRecord = await playbackRepository.read(lectureId);

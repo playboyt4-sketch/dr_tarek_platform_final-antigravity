@@ -16,6 +16,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../authentication/presentation/providers/auth_provider.dart';
 import '../../../membership/presentation/providers/membership_providers.dart';
 import '../../../notes/presentation/providers/notes_providers.dart';
+import '../../../video_streaming/data/services/video_download_service.dart';
 import '../../../video_streaming/domain/entities/playback_entities.dart';
 import '../../../video_streaming/presentation/components/video_surface.dart';
 import '../../../video_streaming/presentation/controllers/video_playback_controller.dart';
@@ -155,24 +156,85 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       throw Exception('مستخدم غير مصرح له.');
     }
 
-    // 1. Device authorization is enforced server-side per Subject (ADR-004):
-    // signed-URL issuance resolves the Full vs Guest tier, so no client
-    // global device gate exists here. A Guest device receives limited
-    // online preview and is never issued protected offline keys.
+    // Load local reading progress (works offline too).
+    PlaybackProgressRecord? record;
+    try {
+      final preferences = await ref.read(sharedPreferencesProvider.future);
+      final repo = playbackRepositoryFor(userId: userId, preferences: preferences);
+      record = await repo.read(lectureId);
+      if (record?.pdfLastPage != null && record!.pdfLastPage! > 0) {
+        _currentPage = record.pdfLastPage! - 1;
+      }
+    } catch (_) {}
 
-    // 2. Validate subscription & features (await .future so first-open does not
-    // race while activeSubscriptionProvider is still AsyncLoading).
+    // 1. Check encrypted local DRM vault first so Offline Mode PDFs open
+    // cleanly even with zero internet connection (airplane mode).
+    final drmRepo = await ref.read(drmRepositoryProvider.future);
+    final offlineSubjectId = widget.subjectId;
+    final hasLocal = offlineSubjectId == null
+        ? false
+        : await drmRepo.hasEncryptedFile(
+            subjectId: offlineSubjectId,
+            resourceId: widget.resourceId,
+          );
+
+    var connectivityResult = await Connectivity().checkConnectivity();
+    final isOfflineNow = connectivityResult.contains(ConnectivityResult.none);
+    if (hasLocal && offlineSubjectId != null && isOfflineNow) {
+      final bytes = await drmRepo.getDecryptedFile(
+        subjectId: offlineSubjectId,
+        resourceId: widget.resourceId,
+        userId: userId,
+      );
+      if (bytes != null) {
+        final tempPath = await _writeDecryptedToTemp(bytes);
+        _isOfflineEnabled = true;
+        if (mounted) {
+          setState(() {
+            _canDownload = true;
+            _downloadChecked = true;
+          });
+        }
+        return (urlResult: null, progress: record, tempFilePath: tempPath);
+      }
+    }
+
+    // 2. Validate subscription & features when online (with local offline
+    // fallback if network fails transiently while a valid local copy exists).
     final subArgs = (
       studentId: userId,
       subjectId: widget.subjectId ?? '',
     );
-    final subscription = await _runWithSilentRetry(
-      () => ref.read(activeSubscriptionProvider(subArgs).future),
-      maxSilentRetries: 1,
-      onRetry: (_, _) async {
-        ref.invalidate(activeSubscriptionProvider(subArgs));
-      },
-    );
+    dynamic subscription;
+    try {
+      subscription = await _runWithSilentRetry(
+        () => ref.read(activeSubscriptionProvider(subArgs).future),
+        maxSilentRetries: 1,
+        onRetry: (_, _) async {
+          ref.invalidate(activeSubscriptionProvider(subArgs));
+        },
+      );
+    } catch (_) {
+      if (hasLocal && offlineSubjectId != null) {
+        final bytes = await drmRepo.getDecryptedFile(
+          subjectId: offlineSubjectId,
+          resourceId: widget.resourceId,
+          userId: userId,
+        );
+        if (bytes != null) {
+          final tempPath = await _writeDecryptedToTemp(bytes);
+          _isOfflineEnabled = true;
+          if (mounted) {
+            setState(() {
+              _canDownload = true;
+              _downloadChecked = true;
+            });
+          }
+          return (urlResult: null, progress: record, tempFilePath: tempPath);
+        }
+      }
+      rethrow;
+    }
     if (subscription == null) {
       throw Exception('لا يوجد اشتراك نشط لهذه المادة.');
     }
@@ -196,33 +258,22 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       _offlineMaxLimit = int.tryParse(valueStr?.replaceAll(RegExp(r'[^0-9]'), '') ?? '') ?? 5;
     }
     final downloadFeature = features.where((f) => f.featureKey == 'pdf.download').firstOrNull;
-    final hasDownloadPlanFeature = downloadFeature?.enabled == true;
-
-    // Load progress
-    PlaybackProgressRecord? record;
-    try {
-      final preferences = await ref.read(sharedPreferencesProvider.future);
-      final repo = playbackRepositoryFor(userId: userId, preferences: preferences);
-      record = await repo.read(lectureId);
-      if (record?.pdfLastPage != null && record!.pdfLastPage! > 0) {
-        _currentPage = record.pdfLastPage! - 1;
-      }
-    } catch (_) {}
-
-    // 3. Load resource key and file from this Subject's offline partition
-    // first (if offline, or if cached). Without a Subject there is no
-    // partition to read, so offline is skipped (fail closed).
-    final drmRepo = await ref.read(drmRepositoryProvider.future);
-    final offlineSubjectId = widget.subjectId;
-    final hasLocal = offlineSubjectId == null
-        ? false
-        : await drmRepo.hasEncryptedFile(subjectId: offlineSubjectId, resourceId: widget.resourceId);
+    final hasDownloadPlanFeature = downloadFeature?.enabled == true ||
+        isOfflineModeAllowedForPlan(
+          planId: subscription.planId,
+          features: features,
+        );
 
     final offlineSubject = offlineSubjectId;
     if (hasLocal && offlineSubject != null) {
-      // Revalidate pdf.offline entitlement
+      // Revalidate offline entitlement (supports both Pro/Max `offline.mode`
+      // and legacy `pdf.offline` + `pdf.download`).
       final offlineFeature = features.where((f) => f.featureKey == 'pdf.offline').firstOrNull;
-      final canOffline = offlineFeature != null && offlineFeature.enabled && hasDownloadPlanFeature;
+      final canOffline = isOfflineModeAllowedForPlan(
+            planId: subscription.planId,
+            features: features,
+          ) ||
+          (offlineFeature != null && offlineFeature.enabled && hasDownloadPlanFeature);
 
       if (!canOffline) {
         // Entitlement revoked -> purge this Subject's local cache immediately
@@ -245,7 +296,6 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
     }
 
     // 4. If not offline/cached, fetch signed URL (requires internet)
-    var connectivityResult = await Connectivity().checkConnectivity();
     if (connectivityResult.contains(ConnectivityResult.none)) {
       await Future<void>.delayed(const Duration(milliseconds: 300));
       connectivityResult = await Connectivity().checkConnectivity();

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cloud_functions/cloud_functions.dart';
@@ -220,6 +221,7 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
   static const String _relPathPrefPrefix = 'offline_lecture_vrel_';
   static const String _expiryPrefPrefix = 'offline_lecture_vexp_';
   static const String _subjectPrefPrefix = 'offline_lecture_vsubj_';
+  static const String _docsManifestPrefPrefix = 'offline_lecture_docs_';
   static const String _vaultDirName = '.dr_tarek_vault';
   static const String _videosDirName = 'videos';
 
@@ -279,6 +281,41 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
     }
   }
 
+  /// Loads the locally saved offline documents (PDFs) bundled with [lectureId]
+  /// when the student enabled Offline Mode. Returns an empty list if none exist.
+  static Future<List<OpenableLectureDocument>> loadOfflineDocumentsForLecture({
+    required String subjectId,
+    required String lectureId,
+  }) async {
+    if (kIsWeb) return const <OpenableLectureDocument>[];
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('$_docsManifestPrefPrefix$lectureId');
+      if (raw == null || raw.isEmpty) return const <OpenableLectureDocument>[];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <OpenableLectureDocument>[];
+      final docs = <OpenableLectureDocument>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final resId = (item['resourceId'] as String?)?.trim() ?? '';
+        if (resId.isEmpty) continue;
+        docs.add(
+          OpenableLectureDocument(
+            resourceId: resId,
+            title: (item['title'] as String?)?.trim().isNotEmpty == true
+                ? (item['title'] as String).trim()
+                : 'ملف المحاضرة',
+            isPdf: item['isPdf'] != false,
+            storageProvider: (item['storageProvider'] as String?) ?? 'firebase',
+          ),
+        );
+      }
+      return docs;
+    } catch (_) {
+      return const <OpenableLectureDocument>[];
+    }
+  }
+
   static Future<void> _purgeVideoFilesForLecture(
     SharedPreferences prefs,
     String lectureId,
@@ -299,6 +336,7 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
     await prefs.remove('$_relPathPrefPrefix$lectureId');
     await prefs.remove('$_expiryPrefPrefix$lectureId');
     await prefs.remove('$_subjectPrefPrefix$lectureId');
+    await prefs.remove('$_docsManifestPrefPrefix$lectureId');
   }
 
   Future<void> syncLectureStatus({
@@ -593,6 +631,50 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
 
         final expiry =
             subscription.endDate ?? DateTime.now().add(const Duration(days: 30));
+
+        // Bundle all attached PDFs for this lecture into the encrypted offline
+        // vault so Offline Mode includes both the video AND its lecture PDF(s).
+        final attachedPdfs = LectureDocuments.fromResources(resources)
+            .where((d) => d.isPdf)
+            .toList(growable: false);
+        final savedDocsManifest = <Map<String, dynamic>>[];
+        if (attachedPdfs.isNotEmpty) {
+          try {
+            final drmRepo = await ref.read(drmRepositoryProvider.future);
+            final pdfSource = PdfRemoteDataSource();
+            for (final doc in attachedPdfs) {
+              try {
+                final pdfUrlResult = await pdfSource
+                    .getDownloadUrl(
+                      doc.resourceId,
+                      storageProvider: doc.storageProvider,
+                    )
+                    .timeout(const Duration(seconds: 20));
+                final pdfBytes = await _downloadSmallBytes(
+                  Uri.parse(pdfUrlResult.url),
+                  onProgress: (_) {},
+                );
+                await drmRepo.saveEncryptedFile(
+                  subjectId: subjectId,
+                  resourceId: doc.resourceId,
+                  plaintextBytes: pdfBytes,
+                  userId: userId,
+                  expiresAt: pdfUrlResult.expiresAt,
+                );
+                savedDocsManifest.add(<String, dynamic>{
+                  'resourceId': doc.resourceId,
+                  'title': doc.title,
+                  'isPdf': true,
+                  'storageProvider': doc.storageProvider,
+                });
+              } catch (_) {
+                // Best-effort per PDF so a single broken attachment doesn't
+                // invalidate the already-downloaded video.
+              }
+            }
+          } catch (_) {}
+        }
+
         await prefs.setBool('$_prefPrefix${lecture.id}', true);
         await prefs.setString(
           '$_resourcePrefPrefix${lecture.id}',
@@ -605,6 +687,14 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
           expiry.toIso8601String(),
         );
         await prefs.setString('$_subjectPrefPrefix${lecture.id}', subjectId);
+        if (savedDocsManifest.isNotEmpty) {
+          await prefs.setString(
+            '$_docsManifestPrefPrefix${lecture.id}',
+            jsonEncode(savedDocsManifest),
+          );
+        } else {
+          await prefs.remove('$_docsManifestPrefPrefix${lecture.id}');
+        }
 
         _setLectureState(
           lecture.id,
@@ -617,10 +707,11 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
             isVideo: true,
           ),
         );
+        final pdfSuffix = savedDocsManifest.isNotEmpty ? ' وملفات الـ PDF المرفقة' : '';
         return VideoDownloadActionOutcome(
           success: true,
           message:
-              'تم حفظ فيديو «${lecture.title}» في Offline Mode للمشاهدة بدون إنترنت.',
+              'تم حفظ فيديو «${lecture.title}»$pdfSuffix في Offline Mode للمشاهدة بدون إنترنت.',
         );
       }
 
@@ -737,6 +828,22 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
     final kind = prefs.getString('$_kindPrefPrefix$lectureId');
 
     if (kind == 'video' || current?.isVideo == true) {
+      // Also delete any bundled offline PDFs stored in the DRM vault.
+      final bundledDocs = await loadOfflineDocumentsForLecture(
+        subjectId: subjectId,
+        lectureId: lectureId,
+      );
+      if (bundledDocs.isNotEmpty) {
+        try {
+          final drmRepo = await ref.read(drmRepositoryProvider.future);
+          for (final doc in bundledDocs) {
+            await drmRepo.deleteEncryptedFile(
+              subjectId: subjectId,
+              resourceId: doc.resourceId,
+            );
+          }
+        } catch (_) {}
+      }
       await _purgeVideoFilesForLecture(prefs, lectureId);
     } else {
       if (resId != null) {
