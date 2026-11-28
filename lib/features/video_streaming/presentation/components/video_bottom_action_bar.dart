@@ -13,6 +13,7 @@ class VideoBottomActionBar extends StatelessWidget {
   final VoidCallback? onBookmarkTap;
   final VoidCallback? onDownloadTap;
   final bool isDownloading;
+  final bool isPreparing;
   final bool isDownloaded;
   final double downloadProgress;
 
@@ -30,6 +31,7 @@ class VideoBottomActionBar extends StatelessWidget {
     this.onBookmarkTap,
     this.onDownloadTap,
     this.isDownloading = false,
+    this.isPreparing = false,
     this.isDownloaded = false,
     this.downloadProgress = 0.0,
     this.sectionButtonLabel = 'Lectures',
@@ -210,56 +212,54 @@ class VideoBottomActionBar extends StatelessWidget {
 
   Widget _buildDownloadToolBtn(BuildContext context) {
     if (isDownloading) {
+      final bool preparing = isPreparing && downloadProgress <= 0;
       final clamped = downloadProgress.clamp(0.01, 1.0);
       final percentage = (clamped * 100).round().clamp(1, 100);
       return GestureDetector(
-        onTap: onDownloadTap,
-        behavior: HitTestBehavior.opaque,
-        child: SizedBox(
-          width: context.rsFont(34),
-          height: context.rsFont(34),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              CircularProgressIndicator(
-                value: clamped,
-                strokeWidth: 2.5,
-                backgroundColor: Colors.white.withValues(alpha: 0.24),
-                color: Colors.white,
-              ),
-              Text(
-                '$percentage%',
-                style: TextStyle(
-                  fontFamily: AppFontFamilies.googleSansFlex,
-                  color: Colors.white,
-                  fontSize: context.rsFont(9),
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    if (isDownloaded) {
-      return GestureDetector(
+        key: const ValueKey('player_offline_mode_btn'),
         onTap: onDownloadTap,
         behavior: HitTestBehavior.opaque,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.check_circle,
-              color: const Color(0xFF10B981),
-              size: context.rsFont(18),
+            SizedBox(
+              width: context.rsFont(24),
+              height: context.rsFont(24),
+              child: preparing
+                  ? const Padding(
+                      padding: EdgeInsets.all(2),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        CircularProgressIndicator(
+                          value: clamped,
+                          strokeWidth: 2.2,
+                          backgroundColor: Colors.white.withValues(alpha: 0.24),
+                          color: Colors.white,
+                        ),
+                        Text(
+                          '$percentage%',
+                          style: TextStyle(
+                            fontFamily: AppFontFamilies.googleSansFlex,
+                            color: Colors.white,
+                            fontSize: context.rsFont(7.5),
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
             ),
             SizedBox(width: context.rs(6)),
             Text(
-              'Saved',
+              'Offline Mode',
               style: TextStyle(
                 fontFamily: AppFontFamilies.googleSansFlex,
-                color: const Color(0xFF10B981),
+                color: Colors.white,
                 fontSize: context.rsFont(13),
                 fontWeight: FontWeight.w600,
               ),
@@ -269,11 +269,61 @@ class VideoBottomActionBar extends StatelessWidget {
       );
     }
 
-    return _buildToolBtn(
-      context,
-      icon: Icons.file_download_outlined,
-      label: 'Download',
+    if (isDownloaded) {
+      return GestureDetector(
+        key: const ValueKey('player_offline_mode_btn'),
+        onTap: onDownloadTap,
+        behavior: HitTestBehavior.opaque,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.offline_pin_rounded,
+              color: const Color(0xFF10B981),
+              size: context.rsFont(18),
+            ),
+            SizedBox(width: context.rs(6)),
+            Text(
+              'Offline Mode',
+              style: TextStyle(
+                fontFamily: AppFontFamilies.googleSansFlex,
+                color: const Color(0xFF10B981),
+                fontSize: context.rsFont(13),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return GestureDetector(
+      key: const ValueKey('player_offline_mode_btn'),
       onTap: onDownloadTap,
+      behavior: HitTestBehavior.opaque,
+      child: Opacity(
+        opacity: 0.85,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.offline_pin_outlined,
+              color: Colors.white,
+              size: context.rsFont(18),
+            ),
+            SizedBox(width: context.rs(6)),
+            Text(
+              'Offline Mode',
+              style: TextStyle(
+                fontFamily: AppFontFamilies.googleSansFlex,
+                color: Colors.white,
+                fontSize: context.rsFont(13),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

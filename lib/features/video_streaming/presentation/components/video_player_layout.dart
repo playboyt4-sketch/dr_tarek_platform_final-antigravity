@@ -22,6 +22,7 @@ class VideoPlayerLayout extends StatelessWidget {
   final VoidCallback? onBookmarkTap;
   final VoidCallback? onDownloadTap;
   final bool isDownloading;
+  final bool isPreparing;
   final bool isDownloaded;
   final double downloadProgress;
 
@@ -43,6 +44,7 @@ class VideoPlayerLayout extends StatelessWidget {
     this.onBookmarkTap,
     this.onDownloadTap,
     this.isDownloading = false,
+    this.isPreparing = false,
     this.isDownloaded = false,
     this.downloadProgress = 0.0,
     this.watermarkText,
@@ -96,6 +98,7 @@ class VideoPlayerLayout extends StatelessWidget {
             onBookmarkTap: onBookmarkTap,
             onDownloadTap: onDownloadTap,
             isDownloading: isDownloading,
+            isPreparing: isPreparing,
             isDownloaded: isDownloaded,
             downloadProgress: downloadProgress,
             sectionButtonLabel: sectionButtonLabel,

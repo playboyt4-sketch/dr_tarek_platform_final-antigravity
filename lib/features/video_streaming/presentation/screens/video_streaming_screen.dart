@@ -20,6 +20,8 @@ import '../components/video_lecture_panel.dart';
 import '../components/video_quality_sheet.dart';
 import '../../data/services/video_download_service.dart';
 import '../../../lecture/presentation/screens/pdf_viewer_screen.dart';
+import '../../../membership/domain/entities/membership_entities.dart';
+import '../../../membership/presentation/providers/membership_providers.dart';
 import '../../../membership/presentation/screens/membership_plans_screen.dart';
 
 class VideoStreamingScreen extends ConsumerStatefulWidget {
@@ -269,6 +271,38 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
             ) ??
             const LectureDownloadState();
 
+        // Offline Mode button appears ONLY inside the video player for active
+        // Pro & Max subscriptions — never shown for Free / Guest.
+        final activeUserId =
+            widget.studentId ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+        final subscription = activeUserId.isEmpty
+            ? null
+            : ref
+                .watch(
+                  activeSubscriptionProvider((
+                    studentId: activeUserId,
+                    subjectId: _controller!.subjectId,
+                  )),
+                )
+                .asData
+                ?.value;
+        final bool hasActiveSub = subscription != null &&
+            (subscription.status == 'active' ||
+                subscription.status == 'trial') &&
+            subscription.isWithinAcademicTerm;
+        final List<PlanFeature> planFeatures = hasActiveSub
+            ? (ref
+                    .watch(planFeaturesProvider(subscription.planId))
+                    .asData
+                    ?.value ??
+                const <PlanFeature>[])
+            : const <PlanFeature>[];
+        final bool canUseOfflineMode = hasActiveSub &&
+            isOfflineModeAllowedForPlan(
+              planId: subscription.planId,
+              features: planFeatures,
+            );
+
         return Scaffold(
           backgroundColor: Colors.black,
           body: Stack(
@@ -278,8 +312,11 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
                 controller: _controller!,
                 watermarkText: watermarkText,
                 sectionButtonLabel: _sectionButtonLabel(),
-                onDownloadTap: () => _handlePlayerDownloadTap(downloadState),
+                onDownloadTap: canUseOfflineMode
+                    ? () => _handlePlayerDownloadTap(downloadState)
+                    : null,
                 isDownloading: downloadState.isDownloading,
+                isPreparing: downloadState.isPreparing,
                 isDownloaded: downloadState.isDownloaded,
                 downloadProgress: downloadState.progress,
                 onBack: () {
@@ -455,7 +492,7 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
         builder: (ctx) => AlertDialog(
           title: Text(controller.episodeTitle),
           content: const Text(
-            'هذه المحاضرة محملة للمشاهدة بدون إنترنت. هل تريد حذفها من التنزيلات؟',
+            'هذه المحاضرة محفوظة في Offline Mode للمشاهدة بدون إنترنت. هل تريد إزالتها من الجهاز؟',
           ),
           actions: [
             TextButton(
@@ -465,7 +502,7 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
             TextButton(
               style: TextButton.styleFrom(foregroundColor: Colors.red),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('حذف التحميل'),
+              child: const Text('إزالة من Offline Mode'),
             ),
           ],
         ),
@@ -479,7 +516,7 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
             );
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('تم حذف المحاضرة من التنزيلات.')),
+            const SnackBar(content: Text('تمت إزالة المحاضرة من Offline Mode.')),
           );
         }
       }

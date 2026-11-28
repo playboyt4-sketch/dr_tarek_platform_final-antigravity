@@ -88,11 +88,47 @@ String _resolvePlanLabel(String planId) {
   return 'FREE';
 }
 
-/// Checks whether the student's active plan enables video offline downloads.
+/// Checks whether the student's active plan enables video Offline Mode.
+/// Supports both the canonical `offline.mode` feature key (used in Firestore
+/// `plan_features` for Pro/Max) and the legacy `video.download` key.
 bool isVideoDownloadFeatureEnabled(List<PlanFeature> features) {
   return features.any(
-    (item) => item.featureKey == 'video.download' && item.enabled == true,
+    (item) =>
+        (item.featureKey == 'offline.mode' ||
+            item.featureKey == 'video.download') &&
+        item.enabled == true,
   );
+}
+
+/// Resolves whether the **Offline Mode** action should be visible & enabled
+/// inside the video player for a given [planId] and [features].
+///
+/// Policy:
+/// - **FREE / GUEST / missing plan**: ALWAYS `false` (Offline Mode is hidden).
+/// - **PRO / MAX**: enabled unless explicitly turned OFF via `offline.mode`
+///   (or `video.download`) in `plan_features`.
+bool isOfflineModeAllowedForPlan({
+  required String? planId,
+  required List<PlanFeature> features,
+}) {
+  if (planId == null || planId.trim().isEmpty) return false;
+  final label = _resolvePlanLabel(planId);
+  if (label != 'PRO' && label != 'MAX') return false;
+
+  final offlineRow = features.cast<PlanFeature?>().firstWhere(
+        (item) => item?.featureKey == 'offline.mode',
+        orElse: () => null,
+      );
+  if (offlineRow != null) return offlineRow.enabled;
+
+  final legacyDownloadRow = features.cast<PlanFeature?>().firstWhere(
+        (item) => item?.featureKey == 'video.download',
+        orElse: () => null,
+      );
+  if (legacyDownloadRow != null) return legacyDownloadRow.enabled;
+
+  // Pro/Max default when plan_features has no explicit offline.mode row.
+  return true;
 }
 
 /// Checks whether the student's active plan allows offline document downloads.
@@ -390,15 +426,19 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
       final planLabel = _resolvePlanLabel(subscription.planId);
 
       // Immediate plan gate BEFORE loading resources or showing any spinner:
-      // if neither video nor PDF offline download is enabled, open upgrade sheet.
-      final canDownloadVideo = isVideoDownloadFeatureEnabled(features);
-      final canDownloadPdf = isPdfDownloadFeatureEnabled(features);
+      // Offline Mode is exclusively for Pro and Max plans.
+      final canDownloadVideo = isOfflineModeAllowedForPlan(
+        planId: subscription.planId,
+        features: features,
+      );
+      final canDownloadPdf =
+          canDownloadVideo || isPdfDownloadFeatureEnabled(features);
       if (!canDownloadVideo && !canDownloadPdf) {
         return VideoDownloadActionOutcome(
           success: false,
           requiresUpgrade: true,
           currentPlanLabel: planLabel,
-          message: 'تحميل الفيديوهات أوفلاين متاح في باقتي Pro و Max فقط.',
+          message: 'ميزة Offline Mode متاحة لباقتي Pro و Max فقط.',
         );
       }
 
@@ -580,7 +620,7 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
         return VideoDownloadActionOutcome(
           success: true,
           message:
-              'تم تحميل فيديو «${lecture.title}» بنجاح ومتاح للمشاهدة بدون إنترنت.',
+              'تم حفظ فيديو «${lecture.title}» في Offline Mode للمشاهدة بدون إنترنت.',
         );
       }
 

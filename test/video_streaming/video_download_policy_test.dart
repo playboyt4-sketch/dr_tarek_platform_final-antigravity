@@ -132,6 +132,54 @@ void main() {
       expect(
         isVideoDownloadFeatureEnabled(const [
           PlanFeature(
+            id: 'f_offline',
+            planId: 'pro',
+            featureKey: 'offline.mode',
+            enabled: true,
+          ),
+        ]),
+        isTrue,
+      );
+
+      expect(
+        isOfflineModeAllowedForPlan(
+          planId: 'center_pro',
+          features: const [
+            PlanFeature(
+              id: 'f_offline',
+              planId: 'center_pro',
+              featureKey: 'offline.mode',
+              enabled: true,
+            ),
+          ],
+        ),
+        isTrue,
+      );
+      expect(
+        isOfflineModeAllowedForPlan(
+          planId: 'center_max',
+          features: const [],
+        ),
+        isTrue,
+      );
+      expect(
+        isOfflineModeAllowedForPlan(
+          planId: 'center_free',
+          features: const [
+            PlanFeature(
+              id: 'f_free',
+              planId: 'center_free',
+              featureKey: 'offline.mode',
+              enabled: true,
+            ),
+          ],
+        ),
+        isFalse,
+      );
+
+      expect(
+        isVideoDownloadFeatureEnabled(const [
+          PlanFeature(
             id: 'f1',
             planId: 'free',
             featureKey: 'video.download',
@@ -143,64 +191,88 @@ void main() {
     });
   });
 
-  group('VideoBottomActionBar download control', () {
-    testWidgets('renders Download, progress %, and Saved states when wired', (
-      tester,
-    ) async {
-      final controller = _controller();
-      addTearDown(controller.dispose);
-      var taps = 0;
+  group('VideoBottomActionBar Offline Mode control', () {
+    testWidgets(
+      'renders Offline Mode (no Download icon/label), progress %, and hides completely when onDownloadTap is null (Free)',
+      (tester) async {
+        final controller = _controller();
+        addTearDown(controller.dispose);
+        var taps = 0;
 
-      Widget wrap(Widget child) => MaterialApp(
-        home: Scaffold(backgroundColor: Colors.black, body: child),
-      );
+        Widget wrap(Widget child) => MaterialApp(
+              home: Scaffold(backgroundColor: Colors.black, body: child),
+            );
 
-      await tester.pumpWidget(
-        wrap(
-          VideoBottomActionBar(
-            controller: controller,
-            onLecturesTap: () {},
-            onPdfTap: () {},
-            onQualityTap: () {},
-            onNextTap: () {},
-            onDownloadTap: () => taps++,
+        // Free plan: onDownloadTap == null -> Offline Mode hidden completely.
+        await tester.pumpWidget(
+          wrap(
+            VideoBottomActionBar(
+              controller: controller,
+              onLecturesTap: () {},
+              onPdfTap: () {},
+              onQualityTap: () {},
+              onNextTap: () {},
+              onDownloadTap: null,
+            ),
           ),
-        ),
-      );
-      expect(find.text('Download'), findsOneWidget);
-      await tester.tap(find.text('Download'));
-      expect(taps, 1);
+        );
+        expect(find.text('Offline Mode'), findsNothing);
+        expect(find.text('Download'), findsNothing);
 
-      await tester.pumpWidget(
-        wrap(
-          VideoBottomActionBar(
-            controller: controller,
-            onLecturesTap: () {},
-            onPdfTap: () {},
-            onQualityTap: () {},
-            onNextTap: () {},
-            onDownloadTap: () {},
-            isDownloading: true,
-            downloadProgress: 0.42,
+        // Pro/Max plan: Offline Mode shown with offline_pin icon (no download icon).
+        await tester.pumpWidget(
+          wrap(
+            VideoBottomActionBar(
+              controller: controller,
+              onLecturesTap: () {},
+              onPdfTap: () {},
+              onQualityTap: () {},
+              onNextTap: () {},
+              onDownloadTap: () => taps++,
+            ),
           ),
-        ),
-      );
-      expect(find.text('42%'), findsOneWidget);
+        );
+        expect(find.text('Offline Mode'), findsOneWidget);
+        expect(find.text('Download'), findsNothing);
+        expect(find.byIcon(Icons.file_download_outlined), findsNothing);
+        await tester.tap(find.text('Offline Mode'));
+        expect(taps, 1);
 
-      await tester.pumpWidget(
-        wrap(
-          VideoBottomActionBar(
-            controller: controller,
-            onLecturesTap: () {},
-            onPdfTap: () {},
-            onQualityTap: () {},
-            onNextTap: () {},
-            onDownloadTap: () {},
-            isDownloaded: true,
+        // Saving in progress: shows % + Offline Mode.
+        await tester.pumpWidget(
+          wrap(
+            VideoBottomActionBar(
+              controller: controller,
+              onLecturesTap: () {},
+              onPdfTap: () {},
+              onQualityTap: () {},
+              onNextTap: () {},
+              onDownloadTap: () {},
+              isDownloading: true,
+              downloadProgress: 0.42,
+            ),
           ),
-        ),
-      );
-      expect(find.text('Saved'), findsOneWidget);
-    });
+        );
+        expect(find.text('42%'), findsOneWidget);
+        expect(find.text('Offline Mode'), findsOneWidget);
+
+        // Saved: shows green Offline Mode pin.
+        await tester.pumpWidget(
+          wrap(
+            VideoBottomActionBar(
+              controller: controller,
+              onLecturesTap: () {},
+              onPdfTap: () {},
+              onQualityTap: () {},
+              onNextTap: () {},
+              onDownloadTap: () {},
+              isDownloaded: true,
+            ),
+          ),
+        );
+        expect(find.text('Offline Mode'), findsOneWidget);
+        expect(find.byIcon(Icons.offline_pin_rounded), findsOneWidget);
+      },
+    );
   });
 }

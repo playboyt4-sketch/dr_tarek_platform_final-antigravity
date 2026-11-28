@@ -13,7 +13,6 @@ import '../../../student_dashboard/domain/entities/dashboard_subject.dart';
 import '../../../student_dashboard/presentation/providers/dashboard_providers.dart';
 import '../../domain/entities/subject_learning_entities.dart';
 import '../providers/subject_navigation_providers.dart';
-import '../widgets/lecture_download_button.dart';
 import '../../../video_streaming/data/services/video_download_service.dart';
 import '../../../video_streaming/presentation/screens/video_streaming_screen.dart';
 
@@ -1262,11 +1261,6 @@ class _LectureCard extends ConsumerWidget {
                                   height: 1.43,
                                 ),
                               ),
-                            ),
-                            LectureDownloadButton(
-                              lecture: lecture,
-                              subjectId: subjectId,
-                              onPlayOffline: onPlayOffline,
                             ),
                             if (durationText != null)
                               SizedBox(

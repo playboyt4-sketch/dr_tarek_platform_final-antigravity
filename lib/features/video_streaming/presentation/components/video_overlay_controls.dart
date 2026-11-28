@@ -24,6 +24,7 @@ class VideoOverlayControls extends StatelessWidget {
   final VoidCallback? onUpgradeTap;
   final VoidCallback? onDownloadTap;
   final bool isDownloading;
+  final bool isPreparing;
   final bool isDownloaded;
   final double downloadProgress;
 
@@ -42,6 +43,7 @@ class VideoOverlayControls extends StatelessWidget {
     this.onUpgradeTap,
     this.onDownloadTap,
     this.isDownloading = false,
+    this.isPreparing = false,
     this.isDownloaded = false,
     this.downloadProgress = 0.0,
     this.sectionButtonLabel = 'Lectures',
@@ -130,6 +132,7 @@ class VideoOverlayControls extends StatelessWidget {
                 onBookmarkTap: onBookmarkTap,
                 onDownloadTap: onDownloadTap,
                 isDownloading: isDownloading,
+                isPreparing: isPreparing,
                 isDownloaded: isDownloaded,
                 downloadProgress: downloadProgress,
                 sectionButtonLabel: sectionButtonLabel,
