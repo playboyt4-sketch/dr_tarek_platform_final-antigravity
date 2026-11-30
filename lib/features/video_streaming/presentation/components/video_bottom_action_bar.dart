@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../../../../core/responsive/responsive.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
+import '../../data/services/video_download_service.dart'
+    show formatPlaybackSpeedLabel;
 import '../controllers/video_playback_controller.dart';
 
 class VideoBottomActionBar extends StatelessWidget {
@@ -9,6 +11,7 @@ class VideoBottomActionBar extends StatelessWidget {
   final VoidCallback onLecturesTap;
   final VoidCallback onPdfTap;
   final VoidCallback onQualityTap;
+  final VoidCallback? onSpeedTap;
   final VoidCallback onNextTap;
   final VoidCallback? onBookmarkTap;
   final VoidCallback? onDownloadTap;
@@ -28,6 +31,7 @@ class VideoBottomActionBar extends StatelessWidget {
     required this.onLecturesTap,
     required this.onPdfTap,
     required this.onQualityTap,
+    this.onSpeedTap,
     required this.onNextTap,
     this.onBookmarkTap,
     this.onDownloadTap,
@@ -179,6 +183,17 @@ class VideoBottomActionBar extends StatelessWidget {
                 label: 'Quality',
                 onTap: onQualityTap,
               ),
+              if (onSpeedTap != null) ...[
+                SizedBox(width: context.rs(35)),
+                _buildToolBtn(
+                  context,
+                  icon: Icons.speed_rounded,
+                  label: (controller.playbackSpeed - 1.0).abs() > 0.01
+                      ? formatPlaybackSpeedLabel(controller.playbackSpeed)
+                      : 'Speed',
+                  onTap: onSpeedTap,
+                ),
+              ],
               if (onDownloadTap != null) ...[
                 SizedBox(width: context.rs(35)),
                 _buildDownloadToolBtn(context),

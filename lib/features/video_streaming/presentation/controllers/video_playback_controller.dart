@@ -164,6 +164,7 @@ class VideoPlaybackController extends ChangeNotifier {
   }
   PlayerPlaybackStatus playbackStatus = PlayerPlaybackStatus.initial;
   VideoQuality selectedQuality = VideoQuality.auto;
+  double playbackSpeed = 1.0;
   String? errorMessage;
   // Cinematic playback: the student tapped a lecture expecting video only.
   // All chrome (header, controls, sliders, toolbar) stays hidden until the
@@ -181,6 +182,17 @@ class VideoPlaybackController extends ChangeNotifier {
   /// the reference design mapping (0.2 dim .. 1.5 vivid).
   void setVideoBrightness(double sliderValue) {
     videoBrightness = 0.2 + sliderValue.clamp(0.0, 1.0) * 1.3;
+    _notify();
+  }
+
+  /// Sets the active playback speed multiplier (clamped to 0.25x..4.0x) and
+  /// applies it immediately to the underlying [VideoPlayerController] engine.
+  Future<void> setPlaybackSpeed(double speed) async {
+    final clamped = speed.clamp(0.25, 4.0);
+    playbackSpeed = clamped;
+    try {
+      await _engine?.setPlaybackSpeed(clamped);
+    } catch (_) {}
     _notify();
   }
   bool showResumePrompt = false;
@@ -766,6 +778,11 @@ class VideoPlaybackController extends ChangeNotifier {
       await next.dispose();
       return;
     }
+    if ((playbackSpeed - 1.0).abs() > 0.01) {
+      try {
+        await next.setPlaybackSpeed(playbackSpeed);
+      } catch (_) {}
+    }
 
     if (resumeRecord != null && resumeRecord.position > Duration.zero) {
       _resumeRecord = resumeRecord;
@@ -930,6 +947,11 @@ class VideoPlaybackController extends ChangeNotifier {
     if (_disposed || operation != _operationId) {
       await next.dispose();
       return;
+    }
+    if ((playbackSpeed - 1.0).abs() > 0.01) {
+      try {
+        await next.setPlaybackSpeed(playbackSpeed);
+      } catch (_) {}
     }
     // D1 join: the restore-progress read overlapped resolve() above, so this
     // usually completes instantly. Same record, same prompt flag, same

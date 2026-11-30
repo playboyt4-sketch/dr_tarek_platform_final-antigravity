@@ -13,6 +13,7 @@ class VideoOverlayControls extends StatelessWidget {
   final VoidCallback onLecturesTap;
   final VoidCallback onPdfTap;
   final VoidCallback onQualityTap;
+  final VoidCallback? onSpeedTap;
   final VoidCallback onNextTap;
   final VoidCallback onToggleControls;
 
@@ -38,6 +39,7 @@ class VideoOverlayControls extends StatelessWidget {
     required this.onLecturesTap,
     required this.onPdfTap,
     required this.onQualityTap,
+    this.onSpeedTap,
     required this.onNextTap,
     required this.onToggleControls,
     this.onBookmarkTap,
@@ -130,6 +132,7 @@ class VideoOverlayControls extends StatelessWidget {
                 onLecturesTap: onLecturesTap,
                 onPdfTap: onPdfTap,
                 onQualityTap: onQualityTap,
+                onSpeedTap: onSpeedTap,
                 onNextTap: onNextTap,
                 onBookmarkTap: onBookmarkTap,
                 onDownloadTap: onDownloadTap,

@@ -1162,7 +1162,7 @@ class _LectureCard extends ConsumerWidget {
       borderRadius: radius,
       child: InkWell(
         borderRadius: radius,
-        onTap: onOpen,
+        onTap: isOfflineReady ? (onPlayOffline ?? onOpen) : onOpen,
         child: Ink(
           decoration: BoxDecoration(
             color: Colors.white.withValues(alpha: 0.25),

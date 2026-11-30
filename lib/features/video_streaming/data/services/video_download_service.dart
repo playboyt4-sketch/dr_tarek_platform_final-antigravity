@@ -132,6 +132,51 @@ bool isOfflineModeAllowedForPlan({
   return true;
 }
 
+/// Resolves the ascending list of playback speeds permitted by the student's
+/// active subscription `plan_features` (`video.playback_speed.x0_5`, `x1_0`,
+/// `x2_0`, `x3_0`, `x4_0`, etc.). Always includes `1.0` (normal speed).
+List<double> resolveAllowedPlaybackSpeeds(List<PlanFeature> features) {
+  final allowed = <double>{1.0};
+  final regex = RegExp(r'^video\.playback_speed\.x(\d+)(?:_(\d+))?$');
+  final explicitDisabled = <double>{};
+
+  for (final feature in features) {
+    final match = regex.firstMatch(feature.featureKey.trim().toLowerCase());
+    if (match == null) continue;
+    final major = match.group(1)!;
+    final minor = match.group(2);
+    final parsed = double.tryParse(minor == null ? major : '$major.$minor');
+    if (parsed == null || parsed <= 0 || parsed > 4.0) continue;
+    if (feature.enabled) {
+      allowed.add(parsed);
+    } else {
+      explicitDisabled.add(parsed);
+    }
+  }
+
+  // When 2.0x is enabled on the plan, also offer smooth intermediate 1.25x &
+  // 1.5x steps unless explicitly disabled in plan_features.
+  if (allowed.any((s) => s >= 2.0)) {
+    if (!explicitDisabled.contains(1.25)) allowed.add(1.25);
+    if (!explicitDisabled.contains(1.5)) allowed.add(1.5);
+  }
+
+  final sorted = allowed.toList()..sort();
+  return sorted;
+}
+
+/// Formats a playback speed multiplier cleanly (`0.5x`, `1x`, `1.25x`, `2x`).
+String formatPlaybackSpeedLabel(double speed) {
+  if ((speed - speed.roundToDouble()).abs() < 0.001) {
+    return '${speed.round()}x';
+  }
+  final text = speed.toStringAsFixed(2);
+  if (text.endsWith('0')) {
+    return '${text.substring(0, text.length - 1)}x';
+  }
+  return '${text}x';
+}
+
 /// Checks whether the student's active plan allows offline document downloads.
 bool isPdfDownloadFeatureEnabled(List<PlanFeature> features) {
   return features.any(
@@ -222,9 +267,10 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
   static const String _expiryPrefPrefix = 'offline_lecture_vexp_';
   static const String _subjectPrefPrefix = 'offline_lecture_vsubj_';
   static const String _docsManifestPrefPrefix = 'offline_lecture_docs_';
-  static const String _bundleV2MigratedKey = 'offline_bundle_v2_migrated';
+  static const String _bundleV2MigratedKey = 'offline_bundle_v3_migrated';
   static const String _vaultDirName = '.dr_tarek_vault';
   static const String _videosDirName = 'videos';
+  static const String _pdfsDirName = 'pdfs';
   static const String _attachmentsDirName = 'attachments';
 
   final Map<String, Future<VideoDownloadActionOutcome>> _inFlight =
@@ -240,6 +286,43 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
       await dir.create(recursive: true);
     }
     return dir;
+  }
+
+  static Future<Directory> _getPdfsRoot() async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(appDir.path, _vaultDirName, _pdfsDirName));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  /// Resolves a valid, non-expired private-sandbox offline PDF file path for
+  /// [lectureId] + [resourceId], returning `null` if missing or expired.
+  static Future<String?> resolveValidOfflinePdfPath({
+    required String subjectId,
+    required String lectureId,
+    required String resourceId,
+  }) async {
+    if (kIsWeb) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final expiryStr = prefs.getString('$_expiryPrefPrefix$lectureId');
+      if (expiryStr != null) {
+        final expiry = DateTime.tryParse(expiryStr);
+        if (expiry != null && DateTime.now().isAfter(expiry)) {
+          return null;
+        }
+      }
+      final root = await _getPdfsRoot();
+      final file = File(p.join(root.path, subjectId, '${lectureId}_$resourceId.pdf'));
+      if (await file.exists() && await file.length() > 0) {
+        return file.path;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<Directory> _getAttachmentsRoot() async {
@@ -700,13 +783,25 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
               );
 
               if (doc.isPdf) {
-                await drmRepo.saveEncryptedFile(
-                  subjectId: subjectId,
-                  resourceId: doc.resourceId,
-                  plaintextBytes: docBytes,
-                  userId: userId,
-                  expiresAt: urlResult.expiresAt,
+                // Save to private app sandbox vault first (always works offline
+                // even if iOS Keychain is locked/unavailable) AND save to the
+                // encrypted DRM vault with subscription `expiry` (NOT the
+                // 10-minute signed URL expiry!).
+                final pdfRoot = await _getPdfsRoot();
+                final pdfFile = File(
+                  p.join(pdfRoot.path, subjectId, '${lecture.id}_${doc.resourceId}.pdf'),
                 );
+                await pdfFile.parent.create(recursive: true);
+                await pdfFile.writeAsBytes(docBytes, flush: true);
+                try {
+                  await drmRepo.saveEncryptedFile(
+                    subjectId: subjectId,
+                    resourceId: doc.resourceId,
+                    plaintextBytes: docBytes,
+                    userId: userId,
+                    expiresAt: expiry,
+                  );
+                } catch (_) {}
               } else {
                 final attRoot = await _getAttachmentsRoot();
                 final attFile = File(
@@ -891,11 +986,18 @@ class VideoDownloadController extends Notifier<Map<String, LectureDownloadState>
       if (bundledDocs.isNotEmpty) {
         try {
           final drmRepo = await ref.read(drmRepositoryProvider.future);
+          final pdfRoot = await _getPdfsRoot();
           for (final doc in bundledDocs) {
             await drmRepo.deleteEncryptedFile(
               subjectId: subjectId,
               resourceId: doc.resourceId,
             );
+            final pdfFile = File(
+              p.join(pdfRoot.path, subjectId, '${lectureId}_${doc.resourceId}.pdf'),
+            );
+            if (await pdfFile.exists()) {
+              await pdfFile.delete();
+            }
           }
         } catch (_) {}
       }

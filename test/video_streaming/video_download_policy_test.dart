@@ -295,5 +295,58 @@ void main() {
         expect(docs.first.isPdf, isTrue);
       },
     );
+
+    test(
+      'resolveAllowedPlaybackSpeeds parses subscription video.playback_speed.x* features accurately',
+      () {
+        expect(
+          resolveAllowedPlaybackSpeeds(const <PlanFeature>[
+            PlanFeature(
+              id: 's1',
+              planId: 'free',
+              featureKey: 'video.playback_speed.x1_0',
+              enabled: true,
+            ),
+            PlanFeature(
+              id: 's2',
+              planId: 'free',
+              featureKey: 'video.playback_speed.x2_0',
+              enabled: false,
+            ),
+          ]),
+          [1.0],
+        );
+
+        expect(
+          resolveAllowedPlaybackSpeeds(const <PlanFeature>[
+            PlanFeature(
+              id: 's1',
+              planId: 'pro',
+              featureKey: 'video.playback_speed.x0_5',
+              enabled: true,
+            ),
+            PlanFeature(
+              id: 's2',
+              planId: 'pro',
+              featureKey: 'video.playback_speed.x1_0',
+              enabled: true,
+            ),
+            PlanFeature(
+              id: 's3',
+              planId: 'pro',
+              featureKey: 'video.playback_speed.x2_0',
+              enabled: true,
+            ),
+            PlanFeature(
+              id: 's4',
+              planId: 'pro',
+              featureKey: 'video.playback_speed.x3_0',
+              enabled: false,
+            ),
+          ]),
+          [0.5, 1.0, 1.25, 1.5, 2.0],
+        );
+      },
+    );
   });
 }

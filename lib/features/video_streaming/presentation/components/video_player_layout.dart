@@ -12,6 +12,7 @@ class VideoPlayerLayout extends StatelessWidget {
   final VoidCallback onLecturesTap;
   final VoidCallback onPdfTap;
   final VoidCallback onQualityTap;
+  final VoidCallback? onSpeedTap;
   final VoidCallback onNextTap;
   final VoidCallback onToggleControls;
 
@@ -39,6 +40,7 @@ class VideoPlayerLayout extends StatelessWidget {
     required this.onLecturesTap,
     required this.onPdfTap,
     required this.onQualityTap,
+    this.onSpeedTap,
     required this.onNextTap,
     required this.onToggleControls,
     this.onUpgradeTap,
@@ -94,6 +96,7 @@ class VideoPlayerLayout extends StatelessWidget {
             onLecturesTap: onLecturesTap,
             onPdfTap: onPdfTap,
             onQualityTap: onQualityTap,
+            onSpeedTap: onSpeedTap,
             onNextTap: onNextTap,
             onToggleControls: onToggleControls,
             onUpgradeTap: onUpgradeTap,

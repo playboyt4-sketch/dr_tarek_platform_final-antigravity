@@ -19,6 +19,7 @@ import '../components/video_documents_sheet.dart';
 import '../components/video_player_layout.dart';
 import '../components/video_lecture_panel.dart';
 import '../components/video_quality_sheet.dart';
+import '../components/video_speed_sheet.dart';
 import '../../data/services/video_download_service.dart';
 import '../../../lecture/presentation/screens/pdf_viewer_screen.dart';
 import '../../../membership/domain/entities/membership_entities.dart';
@@ -303,6 +304,9 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
               planId: subscription.planId,
               features: planFeatures,
             );
+        final List<double> allowedSpeeds = hasActiveSub
+            ? resolveAllowedPlaybackSpeeds(planFeatures)
+            : const <double>[1.0];
         final String planIdLower =
             (subscription?.planId ?? '').trim().toLowerCase();
         final bool isMaxPlan = planIdLower.endsWith('_max') ||
@@ -433,6 +437,9 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
                   );
                 },
                 onQualityTap: _showQualitySheet,
+                onSpeedTap: allowedSpeeds.length > 1
+                    ? () => _showSpeedSheet(allowedSpeeds)
+                    : null,
                 onBookmarkTap: _saveBookmark,
                 onNextTap: () {
                   if (_controller!.hasNextEpisode) {
@@ -669,6 +676,23 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
         type: MaterialType.transparency,
         child: VideoQualitySheet(
           controller: _controller!,
+          onClose: () => Navigator.of(context).pop(),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showSpeedSheet(List<double> allowedSpeeds) async {
+    await showGeneralDialog(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Speed',
+      barrierColor: Colors.transparent,
+      pageBuilder: (context, animation, secondaryAnimation) => Material(
+        type: MaterialType.transparency,
+        child: VideoSpeedSheet(
+          controller: _controller!,
+          allowedSpeeds: allowedSpeeds,
           onClose: () => Navigator.of(context).pop(),
         ),
       ),

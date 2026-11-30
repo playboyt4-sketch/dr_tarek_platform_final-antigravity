@@ -167,27 +167,48 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       }
     } catch (_) {}
 
-    // 1. Check encrypted local DRM vault first so Offline Mode PDFs open
-    // cleanly even with zero internet connection (airplane mode).
+    // 1. Check encrypted local DRM vault AND private-sandbox bundled PDF vault
+    // first so Offline Mode PDFs open cleanly even with zero internet or when
+    // playing a saved lecture in Offline Mode.
     final drmRepo = await ref.read(drmRepositoryProvider.future);
     final offlineSubjectId = widget.subjectId;
-    final hasLocal = offlineSubjectId == null
+    final hasLocalDrm = offlineSubjectId == null
         ? false
         : await drmRepo.hasEncryptedFile(
             subjectId: offlineSubjectId,
             resourceId: widget.resourceId,
           );
+    final localVaultPdfPath = offlineSubjectId == null
+        ? null
+        : await VideoDownloadController.resolveValidOfflinePdfPath(
+            subjectId: offlineSubjectId,
+            lectureId: lectureId,
+            resourceId: widget.resourceId,
+          );
+    final hasLocal = hasLocalDrm || localVaultPdfPath != null;
+
+    Future<String?> resolveLocalPdfPath() async {
+      if (hasLocalDrm && offlineSubjectId != null) {
+        try {
+          final bytes = await drmRepo.getDecryptedFile(
+            subjectId: offlineSubjectId,
+            resourceId: widget.resourceId,
+            userId: userId,
+          );
+          if (bytes != null && bytes.isNotEmpty) {
+            return await _writeDecryptedToTemp(bytes);
+          }
+        } catch (_) {}
+      }
+      return localVaultPdfPath;
+    }
 
     var connectivityResult = await Connectivity().checkConnectivity();
-    final isOfflineNow = connectivityResult.contains(ConnectivityResult.none);
-    if (hasLocal && offlineSubjectId != null && isOfflineNow) {
-      final bytes = await drmRepo.getDecryptedFile(
-        subjectId: offlineSubjectId,
-        resourceId: widget.resourceId,
-        userId: userId,
-      );
-      if (bytes != null) {
-        final tempPath = await _writeDecryptedToTemp(bytes);
+    final isOfflineNow = connectivityResult.contains(ConnectivityResult.none) ||
+        widget.videoController?.isPlayingOffline == true;
+    if (hasLocal && isOfflineNow) {
+      final resolvedPath = await resolveLocalPdfPath();
+      if (resolvedPath != null) {
         _isOfflineEnabled = true;
         if (mounted) {
           setState(() {
@@ -195,7 +216,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
             _downloadChecked = true;
           });
         }
-        return (urlResult: null, progress: record, tempFilePath: tempPath);
+        return (urlResult: null, progress: record, tempFilePath: resolvedPath);
       }
     }
 
@@ -215,14 +236,9 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
         },
       );
     } catch (_) {
-      if (hasLocal && offlineSubjectId != null) {
-        final bytes = await drmRepo.getDecryptedFile(
-          subjectId: offlineSubjectId,
-          resourceId: widget.resourceId,
-          userId: userId,
-        );
-        if (bytes != null) {
-          final tempPath = await _writeDecryptedToTemp(bytes);
+      if (hasLocal) {
+        final resolvedPath = await resolveLocalPdfPath();
+        if (resolvedPath != null) {
           _isOfflineEnabled = true;
           if (mounted) {
             setState(() {
@@ -230,7 +246,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
               _downloadChecked = true;
             });
           }
-          return (urlResult: null, progress: record, tempFilePath: tempPath);
+          return (urlResult: null, progress: record, tempFilePath: resolvedPath);
         }
       }
       rethrow;
@@ -279,10 +295,9 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
         // Entitlement revoked -> purge this Subject's local cache immediately
         await drmRepo.deleteEncryptedFile(subjectId: offlineSubject, resourceId: widget.resourceId);
       } else {
-        // Valid entitlement -> decrypt in memory
-        final bytes = await drmRepo.getDecryptedFile(subjectId: offlineSubject, resourceId: widget.resourceId, userId: userId);
-        if (bytes != null) {
-          final tempPath = await _writeDecryptedToTemp(bytes);
+        // Valid entitlement -> open local copy (DRM vault or private sandbox).
+        final resolvedPath = await resolveLocalPdfPath();
+        if (resolvedPath != null) {
           _isOfflineEnabled = true;
           if (mounted) {
             setState(() {
@@ -290,7 +305,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
               _downloadChecked = true;
             });
           }
-          return (urlResult: null, progress: record, tempFilePath: tempPath);
+          return (urlResult: null, progress: record, tempFilePath: resolvedPath);
         }
       }
     }
