@@ -30,6 +30,20 @@ class OtpVerifyResult {
   });
 }
 
+/// Result returned when Step 2 (`verifyPasswordResetWhatsAppOtp`) succeeds
+/// and issues a single-use 15-minute `resetToken`.
+class OtpPasswordResetVerifyResult {
+  final String phoneNumber;
+  final String resetToken;
+  final int expiresInSeconds;
+
+  const OtpPasswordResetVerifyResult({
+    required this.phoneNumber,
+    required this.resetToken,
+    this.expiresInSeconds = 900,
+  });
+}
+
 /// User-facing exception thrown by [WhatsAppOtpService] with clean Arabic copy.
 class WhatsAppOtpException implements Exception {
   final String message;
@@ -52,9 +66,14 @@ abstract interface class WhatsAppOtpService {
 
   Future<OtpSendResult> sendPasswordResetOtp({required String phoneNumber});
 
-  Future<void> resetPasswordWithOtp({
+  Future<OtpPasswordResetVerifyResult> verifyPasswordResetOtp({
     required String phoneNumber,
     required String otp,
+  });
+
+  Future<void> resetPasswordWithOtp({
+    required String phoneNumber,
+    required String resetToken,
     required String newPassword,
   });
 }
@@ -116,23 +135,63 @@ class WhatsAppOtpRemoteDataSource implements WhatsAppOtpService {
   }
 
   @override
-  Future<void> resetPasswordWithOtp({
+  Future<OtpPasswordResetVerifyResult> verifyPasswordResetOtp({
     required String phoneNumber,
     required String otp,
+  }) async {
+    try {
+      final callable = functions.httpsCallable('verifyPasswordResetWhatsAppOtp');
+      final response = await callable.call<Map<String, dynamic>>({
+        'phoneNumber': phoneNumber.trim(),
+        'otp': otp.trim(),
+      });
+      final data = response.data;
+      final token = (data['resetToken'] as String?)?.trim() ?? '';
+      if (token.isEmpty) {
+        throw const WhatsAppOtpException(
+          'تعذّر إنشاء رمز استعادة كلمة المرور. يرجى المحاولة مرة أخرى.',
+        );
+      }
+      return OtpPasswordResetVerifyResult(
+        phoneNumber: (data['phoneNumber'] as String?) ?? phoneNumber.trim(),
+        resetToken: token,
+        expiresInSeconds: (data['expiresInSeconds'] as num?)?.toInt() ?? 900,
+      );
+    } on WhatsAppOtpException {
+      rethrow;
+    } on FirebaseFunctionsException catch (e) {
+      throw WhatsAppOtpException(
+        _mapFunctionsError(
+          e,
+          fallback: 'تعذّر التحقق من الكود. تأكد من الأرقام وأعد المحاولة.',
+        ),
+        code: e.code,
+      );
+    } catch (_) {
+      throw const WhatsAppOtpException(
+        'حدث خطأ في الاتصال بالشبكة أثناء التحقق من الكود.',
+      );
+    }
+  }
+
+  @override
+  Future<void> resetPasswordWithOtp({
+    required String phoneNumber,
+    required String resetToken,
     required String newPassword,
   }) async {
     try {
       final callable = functions.httpsCallable('resetPasswordWithWhatsAppOtp');
       await callable.call<Map<String, dynamic>>({
         'phoneNumber': phoneNumber.trim(),
-        'otp': otp.trim(),
+        'resetToken': resetToken.trim(),
         'newPassword': newPassword,
       });
     } on FirebaseFunctionsException catch (e) {
       throw WhatsAppOtpException(
         _mapFunctionsError(
           e,
-          fallback: 'تعذّر تغيير كلمة المرور حالياً. تأكد من الكود وأعد المحاولة.',
+          fallback: 'تعذّر تغيير كلمة المرور حالياً. يرجى المحاولة مرة أخرى.',
         ),
         code: e.code,
       );

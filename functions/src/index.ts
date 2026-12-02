@@ -12,19 +12,28 @@ import {
   OTP_RESEND_COOLDOWN_MS,
   OTP_TTL_MS,
   OTP_VERIFIED_GRACE_MS,
+  PASSWORD_RESET_TOKEN_TTL_MS,
   buildWhatsAppTemplateOtpPayload,
   buildWhatsAppTextOtpPayload,
+  evaluateMonthlyUsageQuota,
   evaluateOtpAttempt,
   evaluateOtpSendEligibility,
+  evaluatePasswordResetToken,
+  formatUsageMonthDocId,
   generateOtpCode,
+  generatePasswordResetToken,
   hashOtpCode,
+  hashResetToken,
   isStudentResetEligibleRole,
   normalizeOtpCodeInput,
+  normalizeResetTokenInput,
   normalizeWhatsAppEgyptianPhone,
+  resolveWhatsAppMonthlyLimit,
   shouldFallbackFromTemplateToText,
   validateResetPasswordInput,
   type OtpPurpose,
   type OtpStoredRecord,
+  type PasswordResetTokenRecord,
 } from "./whatsapp_otp";
 import {
   buildLectureRestoreFields,
@@ -11739,16 +11748,34 @@ async function dispatchWhatsAppOtpRecord(
   const otpCode = generateOtpCode();
   const codeHash = hashOtpCode(params.waPhone, otpCode);
   const otpRef = db.collection("otp_verifications").doc(params.waPhone);
+  const usageDocId = formatUsageMonthDocId(Date.now());
+  const usageRef = db.collection("system_usage").doc(usageDocId);
+  const configRef = db.collection("system_config").doc("whatsapp_otp");
 
   let previousSnapshotData: FirebaseFirestore.DocumentData | null = null;
 
   const sendGate = await db.runTransaction(async (tx) => {
-    const snap = await tx.get(otpRef);
+    const [snap, configSnap, usageSnap] = await Promise.all([
+      tx.get(otpRef),
+      tx.get(configRef),
+      tx.get(usageRef),
+    ]);
     const nowMs = Date.now();
+    const monthlyLimit = resolveWhatsAppMonthlyLimit(
+      configSnap.exists ? (configSnap.data() as Record<string, unknown>) : null,
+    );
+    const quota = evaluateMonthlyUsageQuota(
+      usageSnap.exists ? usageSnap.data()?.sent_count : 0,
+      monthlyLimit,
+    );
+    if (!quota.allowed) {
+      return {blocked: "monthly_limit" as const};
+    }
+
     const existingData = snap.exists ? (snap.data() as OtpStoredRecord) : null;
     const eligibility = evaluateOtpSendEligibility(existingData, nowMs);
     if (!eligibility.allowed) {
-      return {blocked: true as const, waitSeconds: eligibility.waitSeconds};
+      return {blocked: "cooldown" as const, waitSeconds: eligibility.waitSeconds};
     }
     previousSnapshotData = snap.exists ? snap.data() ?? null : null;
     const serverNow = FieldValue.serverTimestamp();
@@ -11770,7 +11797,13 @@ async function dispatchWhatsAppOtpRecord(
     return {blocked: false as const};
   });
 
-  if (sendGate.blocked) {
+  if (sendGate.blocked === "monthly_limit") {
+    throw new HttpsError(
+      "resource-exhausted",
+      "تم الوصول للحد الشهري لرسائل التحقق، يرجى التواصل مع الإدارة",
+    );
+  }
+  if (sendGate.blocked === "cooldown") {
     throw new HttpsError(
       "resource-exhausted",
       `يرجى الانتظار ${sendGate.waitSeconds} ثانية قبل إعادة إرسال الكود.`,
@@ -11779,6 +11812,14 @@ async function dispatchWhatsAppOtpRecord(
 
   try {
     const deliveryChannel = await deliverWhatsAppOtp(params.waPhone, otpCode);
+    await usageRef.set(
+      {
+        year_month: usageDocId.replace("whatsapp_otp_", ""),
+        sent_count: FieldValue.increment(1),
+        updated_at: FieldValue.serverTimestamp(),
+      },
+      {merge: true},
+    );
     return {
       success: true,
       phoneNumber: params.localPhone,
@@ -12038,11 +12079,11 @@ export const sendPasswordResetWhatsAppOtp = onCall(
 );
 
 /**
- * Server-verified student password reset using a WhatsApp OTP (`purpose: "password_reset"`).
- * Updates Firebase Auth password + custom claims + `user_secrets` hash + `users.phone_verified`,
- * then deletes the OTP record immediately.
+ * Step 2 of password reset: verifies the 6-digit WhatsApp OTP (`purpose: "password_reset"`),
+ * deletes the OTP doc, issues a single-use 15-minute `resetToken` stored SHA-256 hashed
+ * in `password_reset_tokens/{uid}`, and returns `{ resetToken }`.
  */
-export const resetPasswordWithWhatsAppOtp = onCall(
+export const verifyPasswordResetWhatsAppOtp = onCall(
   SECURE_CALL_OPTS,
   async (request) => {
     const rawPhone = request.data?.phoneNumber ?? request.data?.phone;
@@ -12063,20 +12104,32 @@ export const resetPasswordWithWhatsAppOtp = onCall(
       );
     }
 
-    const validPassword = validateResetPasswordInput(request.data?.newPassword);
-    if (!validPassword) {
+    const userDoc = await findLiveUserByPhone(normalized.localPhone);
+    if (!userDoc) {
+      throw new HttpsError("not-found", "لا يوجد حساب مسجّل بهذا الرقم.");
+    }
+    const userData = dataOf(userDoc.data());
+    if (!isStudentResetEligibleRole(userData.role)) {
       throw new HttpsError(
-        "invalid-argument",
-        "كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.",
+        "permission-denied",
+        "استعادة كلمة المرور عبر واتساب متاحة لحسابات الطلاب فقط.",
+      );
+    }
+    if (userData.account_status === "deactivated") {
+      throw new HttpsError(
+        "failed-precondition",
+        "هذا الحساب موقوف حالياً. تواصل مع إدارة المنصة.",
       );
     }
 
+    const uid = userDoc.id;
     const otpRef = db.collection("otp_verifications").doc(normalized.waPhone);
+    const tokenRef = db.collection("password_reset_tokens").doc(uid);
 
     const outcome = await db.runTransaction(async (tx) => {
       const otpSnap = await tx.get(otpRef);
       const otpData = otpSnap.exists ?
-        (otpSnap.data() as OtpStoredRecord & {uid?: string}) :
+        (otpSnap.data() as OtpStoredRecord) :
         null;
       const nowMs = Date.now();
       const evaluation = evaluateOtpAttempt(
@@ -12111,12 +12164,21 @@ export const resetPasswordWithWhatsAppOtp = onCall(
         };
       }
 
-      // Lock OTP against concurrent replay while password update executes.
-      tx.update(otpRef, {
-        consuming: true,
-        updated_at: FieldValue.serverTimestamp(),
+      const resetToken = generatePasswordResetToken();
+      const tokenHash = hashResetToken(uid, resetToken);
+      const serverNow = FieldValue.serverTimestamp();
+      tx.delete(otpRef);
+      tx.set(tokenRef, {
+        uid,
+        phone_local: normalized.localPhone,
+        phone_wa: normalized.waPhone,
+        token_hash: tokenHash,
+        consuming: false,
+        created_at: serverNow,
+        updated_at: serverNow,
+        expires_at_ms: nowMs + PASSWORD_RESET_TOKEN_TTL_MS,
       });
-      return {status: "valid" as const};
+      return {status: "valid" as const, resetToken};
     });
 
     if (outcome.status === "missing") {
@@ -12144,23 +12206,122 @@ export const resetPasswordWithWhatsAppOtp = onCall(
       );
     }
 
+    return {
+      success: true,
+      verified: true,
+      phoneNumber: normalized.localPhone,
+      resetToken: outcome.resetToken,
+      expiresInSeconds: Math.floor(PASSWORD_RESET_TOKEN_TTL_MS / 1000),
+    };
+  },
+);
+
+/**
+ * Step 3 of password reset: validates the single-use 15-minute `resetToken`
+ * from `password_reset_tokens/{uid}`, updates Firebase Auth password + custom claims +
+ * `user_secrets` hash + `users.phone_verified`, and deletes the token immediately.
+ */
+export const resetPasswordWithWhatsAppOtp = onCall(
+  SECURE_CALL_OPTS,
+  async (request) => {
+    const rawPhone = request.data?.phoneNumber ?? request.data?.phone;
+    const normalized = normalizeWhatsAppEgyptianPhone(rawPhone);
+    if (!normalized) {
+      throw new HttpsError(
+        "invalid-argument",
+        "يرجى إدخال رقم موبايل مصري صحيح.",
+      );
+    }
+
+    const resetToken = normalizeResetTokenInput(request.data?.resetToken);
+    if (!resetToken) {
+      throw new HttpsError(
+        "invalid-argument",
+        "رمز التحقق المؤقت غير صالح. يرجى إعادة التحقق عبر واتساب.",
+      );
+    }
+
+    const validPassword = validateResetPasswordInput(request.data?.newPassword);
+    if (!validPassword) {
+      throw new HttpsError(
+        "invalid-argument",
+        "كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.",
+      );
+    }
+
+    const userDoc = await findLiveUserByPhone(normalized.localPhone);
+    if (!userDoc) {
+      throw new HttpsError("not-found", "لا يوجد حساب مسجّل بهذا الرقم.");
+    }
+    const userData = dataOf(userDoc.data());
+    if (!isStudentResetEligibleRole(userData.role)) {
+      throw new HttpsError(
+        "permission-denied",
+        "استعادة كلمة المرور عبر واتساب متاحة لحسابات الطلاب فقط.",
+      );
+    }
+    if (userData.account_status === "deactivated") {
+      throw new HttpsError(
+        "failed-precondition",
+        "هذا الحساب موقوف حالياً. تواصل مع إدارة المنصة.",
+      );
+    }
+
+    const uid = userDoc.id;
+    const tokenRef = db.collection("password_reset_tokens").doc(uid);
+
+    const outcome = await db.runTransaction(async (tx) => {
+      const tokenSnap = await tx.get(tokenRef);
+      const tokenData = tokenSnap.exists ?
+        (tokenSnap.data() as PasswordResetTokenRecord) :
+        null;
+      const nowMs = Date.now();
+      const evaluation = evaluatePasswordResetToken(
+        tokenData,
+        uid,
+        normalized.localPhone,
+        resetToken,
+        nowMs,
+      );
+
+      if (evaluation.status === "missing") {
+        return {status: "missing" as const};
+      }
+      if (evaluation.status === "expired") {
+        tx.delete(tokenRef);
+        return {status: "expired" as const};
+      }
+      if (evaluation.status === "invalid_token") {
+        return {status: "invalid_token" as const};
+      }
+
+      tx.update(tokenRef, {
+        consuming: true,
+        updated_at: FieldValue.serverTimestamp(),
+      });
+      return {status: "valid" as const};
+    });
+
+    if (outcome.status === "missing") {
+      throw new HttpsError(
+        "not-found",
+        "انتهت جلسة تغيير كلمة المرور أو تم استخدامها مسبقاً. يرجى إعادة التحقق.",
+      );
+    }
+    if (outcome.status === "expired") {
+      throw new HttpsError(
+        "deadline-exceeded",
+        "انتهت صلاحية جلسة تغيير كلمة المرور (15 دقيقة). يرجى طلب كود جديد.",
+      );
+    }
+    if (outcome.status === "invalid_token") {
+      throw new HttpsError(
+        "permission-denied",
+        "رمز التحقق المؤقت غير صالح. يرجى إعادة التحقق عبر واتساب.",
+      );
+    }
+
     try {
-      const userDoc = await findLiveUserByPhone(normalized.localPhone);
-      if (!userDoc) {
-        await otpRef.delete().catch(() => undefined);
-        throw new HttpsError("not-found", "لا يوجد حساب مسجّل بهذا الرقم.");
-      }
-
-      const userData = dataOf(userDoc.data());
-      if (!isStudentResetEligibleRole(userData.role)) {
-        await otpRef.delete().catch(() => undefined);
-        throw new HttpsError(
-          "permission-denied",
-          "استعادة كلمة المرور عبر واتساب متاحة لحسابات الطلاب فقط.",
-        );
-      }
-
-      const uid = userDoc.id;
       const passwordHash = await hashPassword(validPassword);
 
       await auth.updateUser(uid, {password: validPassword});
@@ -12190,7 +12351,7 @@ export const resetPasswordWithWhatsAppOtp = onCall(
           },
           {merge: true},
         ),
-        otpRef.delete(),
+        tokenRef.delete(),
       ]);
 
       await writeAnalyticsEvent(uid, "Password Reset WhatsApp OTP", uid, {
@@ -12203,7 +12364,7 @@ export const resetPasswordWithWhatsAppOtp = onCall(
       };
     } catch (error) {
       if (error instanceof HttpsError) throw error;
-      await otpRef.update({consuming: false}).catch(() => undefined);
+      await tokenRef.update({consuming: false}).catch(() => undefined);
       console.error("[WhatsAppOTP] Password reset failed", {
         error: error instanceof Error ? error.message : String(error),
       });

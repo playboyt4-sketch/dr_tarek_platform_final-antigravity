@@ -1,10 +1,12 @@
-import {createHash, randomInt, timingSafeEqual} from "node:crypto";
+import {createHash, randomBytes, randomInt, timingSafeEqual} from "node:crypto";
 
 export const OTP_LENGTH = 6;
 export const OTP_TTL_MS = 5 * 60 * 1000;
 export const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 export const OTP_MAX_ATTEMPTS = 5;
 export const OTP_VERIFIED_GRACE_MS = 15 * 60 * 1000;
+export const PASSWORD_RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
+export const DEFAULT_WHATSAPP_OTP_MONTHLY_LIMIT = 1200;
 
 export type OtpPurpose = "phone_verification" | "password_reset";
 
@@ -313,4 +315,156 @@ export function shouldFallbackFromTemplateToText(
   if (status === 401 || errorCode === 190) return false;
   if (errorCode === 131030) return false; // Recipient phone not in allowed test list
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Monthly Usage Cap (~$5/mo default = 1200 messages)
+// ---------------------------------------------------------------------------
+
+/**
+ * Formats the monthly Firestore usage document ID in UTC (`whatsapp_otp_YYYY_MM`).
+ * @param {number} nowMs Current epoch timestamp in milliseconds.
+ * @return {string} Document ID such as `whatsapp_otp_2026_12`.
+ */
+export function formatUsageMonthDocId(nowMs: number): string {
+  const date = new Date(nowMs);
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  return `whatsapp_otp_${year}_${month}`;
+}
+
+/**
+ * Resolves the active monthly WhatsApp OTP cap from `system_config/whatsapp_otp`.
+ * Falls back to `DEFAULT_WHATSAPP_OTP_MONTHLY_LIMIT` (1200) if absent or invalid.
+ * @param {Record<string, unknown> | null | undefined} configData Firestore doc data.
+ * @return {number} Positive integer monthly message cap.
+ */
+export function resolveWhatsAppMonthlyLimit(
+  configData: Record<string, unknown> | null | undefined,
+): number {
+  const raw = configData?.monthly_limit;
+  if (typeof raw === "number" && Number.isFinite(raw) && Math.floor(raw) >= 1) {
+    return Math.floor(raw);
+  }
+  return DEFAULT_WHATSAPP_OTP_MONTHLY_LIMIT;
+}
+
+/**
+ * Evaluates whether sending another WhatsApp OTP stays within the monthly cap.
+ * @param {unknown} rawSentCount Current `sent_count` from `system_usage/whatsapp_otp_YYYY_MM`.
+ * @param {number} monthlyLimit Active monthly limit.
+ * @return {{allowed: boolean, sentCount: number, monthlyLimit: number}} Quota status.
+ */
+export function evaluateMonthlyUsageQuota(
+  rawSentCount: unknown,
+  monthlyLimit: number,
+): {allowed: boolean; sentCount: number; monthlyLimit: number} {
+  const sentCount =
+    typeof rawSentCount === "number" &&
+    Number.isFinite(rawSentCount) &&
+    rawSentCount >= 0 ?
+      Math.floor(rawSentCount) :
+      0;
+  return {
+    allowed: sentCount < monthlyLimit,
+    sentCount,
+    monthlyLimit,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Short-lived Password Reset Tokens (`password_reset_tokens/{uid}`)
+// ---------------------------------------------------------------------------
+
+export interface PasswordResetTokenRecord {
+  token_hash: string;
+  phone_local?: string;
+  expires_at_ms: number;
+  consuming?: boolean;
+}
+
+export type PasswordResetTokenEvaluation =
+  | {status: "valid"}
+  | {status: "missing"}
+  | {status: "expired"}
+  | {status: "invalid_token"};
+
+/**
+ * Generates a cryptographically strong 256-bit hex reset token (64 hex chars).
+ * @return {string} Random 64-char hex token.
+ */
+export function generatePasswordResetToken(): string {
+  return randomBytes(32).toString("hex");
+}
+
+/**
+ * Validates that a supplied reset token is a 64-character hex string.
+ * @param {unknown} rawToken Candidate reset token from client.
+ * @return {string | null} Normalized lowercase hex token or null.
+ */
+export function normalizeResetTokenInput(rawToken: unknown): string | null {
+  if (typeof rawToken !== "string") return null;
+  const trimmed = rawToken.trim().toLowerCase();
+  return /^[0-9a-f]{64}$/.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Computes a SHA-256 hex digest of a reset token scoped to the student's `uid`.
+ * @param {string} uid Student user ID.
+ * @param {string} token Plaintext 64-char hex reset token.
+ * @return {string} Lowercase SHA-256 hex digest.
+ */
+export function hashResetToken(uid: string, token: string): string {
+  return createHash("sha256")
+    .update(`${uid}:${token.toLowerCase()}`, "utf8")
+    .digest("hex");
+}
+
+/**
+ * Compares a plaintext reset token against its stored SHA-256 digest in constant time.
+ * @param {string} uid Student user ID.
+ * @param {string} candidateToken Validated 64-char hex token.
+ * @param {string} storedHash Stored SHA-256 hex digest.
+ * @return {boolean} True when digests match.
+ */
+export function verifyResetTokenHash(
+  uid: string,
+  candidateToken: string,
+  storedHash: string,
+): boolean {
+  if (!/^[0-9a-f]{64}$/i.test(storedHash)) return false;
+  const actualBuf = Buffer.from(hashResetToken(uid, candidateToken), "hex");
+  const expectedBuf = Buffer.from(storedHash.toLowerCase(), "hex");
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
+}
+
+/**
+ * Evaluates a stored `password_reset_tokens/{uid}` record against expiry,
+ * single-use lock, phone match, and constant-time SHA-256 hash comparison.
+ * @param {PasswordResetTokenRecord | null | undefined} record Stored token doc.
+ * @param {string} uid Student user ID.
+ * @param {string} expectedLocalPhone Normalized local Egyptian phone (`01...`).
+ * @param {string} candidateToken Validated 64-char hex token.
+ * @param {number} nowMs Current epoch timestamp in milliseconds.
+ * @return {PasswordResetTokenEvaluation} Evaluation outcome.
+ */
+export function evaluatePasswordResetToken(
+  record: PasswordResetTokenRecord | null | undefined,
+  uid: string,
+  expectedLocalPhone: string,
+  candidateToken: string,
+  nowMs: number,
+): PasswordResetTokenEvaluation {
+  if (!record || record.consuming === true) return {status: "missing"};
+  if (!Number.isFinite(record.expires_at_ms) || record.expires_at_ms <= nowMs) {
+    return {status: "expired"};
+  }
+  if (record.phone_local && record.phone_local !== expectedLocalPhone) {
+    return {status: "invalid_token"};
+  }
+  if (!verifyResetTokenHash(uid, candidateToken, record.token_hash)) {
+    return {status: "invalid_token"};
+  }
+  return {status: "valid"};
 }

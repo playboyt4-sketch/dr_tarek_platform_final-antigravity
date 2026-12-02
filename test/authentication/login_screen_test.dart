@@ -145,9 +145,13 @@ class _FakePasswordResetRepository implements PasswordResetRepository {
 
 class _FakeWhatsAppOtpService implements WhatsAppOtpService {
   final List<String> sentResetPhones = <String>[];
+  String? lastVerifiedResetPhone;
+  String? lastVerifiedResetOtp;
   String? lastResetPhone;
-  String? lastResetOtp;
+  String? lastResetToken;
   String? lastNewPassword;
+  String issuedResetToken =
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
   Future<void> Function(String phone)? onSendReset;
 
   @override
@@ -182,13 +186,26 @@ class _FakeWhatsAppOtpService implements WhatsAppOtpService {
   }
 
   @override
-  Future<void> resetPasswordWithOtp({
+  Future<OtpPasswordResetVerifyResult> verifyPasswordResetOtp({
     required String phoneNumber,
     required String otp,
+  }) async {
+    lastVerifiedResetPhone = phoneNumber;
+    lastVerifiedResetOtp = otp;
+    return OtpPasswordResetVerifyResult(
+      phoneNumber: phoneNumber,
+      resetToken: issuedResetToken,
+    );
+  }
+
+  @override
+  Future<void> resetPasswordWithOtp({
+    required String phoneNumber,
+    required String resetToken,
     required String newPassword,
   }) async {
     lastResetPhone = phoneNumber;
-    lastResetOtp = otp;
+    lastResetToken = resetToken;
     lastNewPassword = newPassword;
   }
 }
@@ -546,7 +563,7 @@ void main() {
       }
     });
 
-    testWidgets('full 2-step WhatsApp OTP reset succeeds with pre-filled login phone', (
+    testWidgets('full 3-step WhatsApp OTP reset separates OTP verify from new password entry', (
       tester,
     ) async {
       final otpService = _FakeWhatsAppOtpService();
@@ -569,12 +586,32 @@ void main() {
       await tester.tap(find.byKey(const Key('forgotPasswordSendOtpBtn')));
       await tester.pumpAndSettle();
 
+      // Step 2: ONLY 6-digit OTP + 60s resend + verify button (NO password fields).
       expect(otpService.sentResetPhones, ['01006541018']);
       expect(find.byKey(const Key('forgotOtpBox_0')), findsOneWidget);
+      expect(find.byKey(const Key('forgotVerifyOtpBtn')), findsOneWidget);
       expect(find.textContaining('(60 ث)'), findsOneWidget);
+      expect(find.byKey(const Key('forgotNewPasswordField')), findsNothing);
+      expect(find.byKey(const Key('forgotConfirmPasswordField')), findsNothing);
 
-      // Step 2: enter 6 digits + mismatched confirm first -> blocks submit.
+      // Entering 6 digits verifies OTP and advances cleanly to Step 3.
       await tester.enterText(find.byKey(const Key('forgotOtpBox_0')), '482910');
+      await tester.pumpAndSettle();
+
+      expect(otpService.lastVerifiedResetPhone, '01006541018');
+      expect(otpService.lastVerifiedResetOtp, '482910');
+
+      // Step 3: calm confirmation + 2 password fields, NO countdown timer or OTP boxes.
+      expect(
+        find.text('تم التحقق من الرقم بنجاح، اكتب كلمة المرور الجديدة'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('forgotOtpBox_0')), findsNothing);
+      expect(find.byKey(const Key('forgotResendOtpBtn')), findsNothing);
+      expect(find.byKey(const Key('forgotNewPasswordField')), findsOneWidget);
+      expect(find.byKey(const Key('forgotConfirmPasswordField')), findsOneWidget);
+
+      // Mismatched confirm blocks submit cleanly.
       await tester.enterText(
         find.byKey(const Key('forgotNewPasswordField')),
         'NewPass123',
@@ -587,9 +624,9 @@ void main() {
       await tester.tap(find.byKey(const Key('forgotResetSubmitBtn')));
       await tester.pumpAndSettle();
       expect(find.text('كلمتا المرور غير متطابقتين.'), findsOneWidget);
-      expect(otpService.lastResetOtp, isNull);
+      expect(otpService.lastResetToken, isNull);
 
-      // Fix confirm password and submit cleanly.
+      // Matching password submits with server-issued resetToken.
       await tester.enterText(
         find.byKey(const Key('forgotConfirmPasswordField')),
         'NewPass123',
@@ -599,7 +636,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(otpService.lastResetPhone, '01006541018');
-      expect(otpService.lastResetOtp, '482910');
+      expect(otpService.lastResetToken, otpService.issuedResetToken);
       expect(otpService.lastNewPassword, 'NewPass123');
       expect(
         find.text('تم تغيير كلمة المرور بنجاح، يمكنك تسجيل الدخول الآن'),

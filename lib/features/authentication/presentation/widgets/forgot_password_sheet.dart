@@ -18,8 +18,9 @@ import 'otp_six_digit_field.dart';
 /// Platform support contact displayed only inside the secondary help section.
 const String _kAdminContactPhone = '01098282915';
 
-/// Opens the Forgot Password bottom sheet powered primarily by WhatsApp OTP,
-/// with a secondary support contact option (`CenterPhoneActions`) at the bottom.
+/// Opens the Forgot Password bottom sheet powered primarily by WhatsApp OTP
+/// in 3 clean steps (Phone -> Verify OTP -> Set New Password), with a secondary
+/// support contact option (`CenterPhoneActions`) at the bottom.
 Future<void> showForgotPasswordSheet({
   required BuildContext context,
   required String phoneNumber,
@@ -125,9 +126,9 @@ class _ForgotPasswordSheet extends StatelessWidget {
   }
 }
 
-enum _ResetStep { enterPhone, enterOtpAndPassword, success }
+enum _ResetStep { enterPhone, verifyOtp, enterNewPassword, success }
 
-/// Shared two-step WhatsApp OTP password reset widget used by both
+/// Shared 3-step WhatsApp OTP password reset widget used by both
 /// [showForgotPasswordSheet] and `ForgotPasswordScreen`.
 class ForgotPasswordResetContent extends ConsumerStatefulWidget {
   final String initialPhoneNumber;
@@ -154,6 +155,7 @@ class _ForgotPasswordResetContentState
 
   _ResetStep _step = _ResetStep.enterPhone;
   String _otpCode = '';
+  String? _resetToken;
   bool _obscureNew = true;
   bool _obscureConfirm = true;
   bool _isLoading = false;
@@ -200,6 +202,7 @@ class _ForgotPasswordResetContentState
     });
   }
 
+  /// Step 1: Sends the 6-digit password reset OTP via WhatsApp Cloud API.
   Future<void> _sendResetOtp() async {
     if (_isLoading) return;
     final phone = _normalizedPhone;
@@ -221,10 +224,11 @@ class _ForgotPasswordResetContentState
       final result = await service.sendPasswordResetOtp(phoneNumber: phone);
       if (!mounted) return;
       _otpCode = '';
+      _resetToken = null;
       _otpFieldKey.currentState?.clear();
       setState(() {
         _isLoading = false;
-        _step = _ResetStep.enterOtpAndPassword;
+        _step = _ResetStep.verifyOtp;
         _statusMessage =
             'تم إرسال كود التحقق عبر واتساب (صالح لمدة 5 دقائق).';
       });
@@ -260,16 +264,66 @@ class _ForgotPasswordResetContentState
     _otpFieldKey.currentState?.applyDigits(digits);
   }
 
-  Future<void> _submitNewPassword() async {
+  /// Step 2: Verifies the 6-digit OTP and receives a 15-minute `resetToken`.
+  Future<void> _verifyResetOtp() async {
     if (_isLoading) return;
     final phone = _normalizedPhone;
     final otp = _otpCode.trim();
-    final newPassword = _newPasswordController.text;
-    final confirmPassword = _confirmPasswordController.text;
-
     if (!RegExp(r'^\d{6}$').hasMatch(otp)) {
       setState(() {
         _errorMessage = 'يرجى إدخال كود التحقق المكوّن من 6 أرقام.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final result = await ref
+          .read(whatsappOtpServiceProvider)
+          .verifyPasswordResetOtp(phoneNumber: phone, otp: otp);
+      if (!mounted) return;
+      _cooldownTimer?.cancel();
+      _newPasswordController.clear();
+      _confirmPasswordController.clear();
+      setState(() {
+        _isLoading = false;
+        _secondsRemaining = 0;
+        _resetToken = result.resetToken;
+        _step = _ResetStep.enterNewPassword;
+        _statusMessage = null;
+        _errorMessage = null;
+      });
+    } on WhatsAppOtpException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = e.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = 'تعذّر التحقق من الكود حالياً. حاول مرة أخرى.';
+      });
+    }
+  }
+
+  /// Step 3: Sets the new password using the server-issued `resetToken`.
+  Future<void> _submitNewPassword() async {
+    if (_isLoading) return;
+    final phone = _normalizedPhone;
+    final token = _resetToken?.trim() ?? '';
+    final newPassword = _newPasswordController.text;
+    final confirmPassword = _confirmPasswordController.text;
+
+    if (token.isEmpty) {
+      setState(() {
+        _step = _ResetStep.enterPhone;
+        _errorMessage = 'انتهت جلسة التحقق. يرجى طلب كود جديد.';
       });
       return;
     }
@@ -294,13 +348,13 @@ class _ForgotPasswordResetContentState
     try {
       await ref.read(whatsappOtpServiceProvider).resetPasswordWithOtp(
             phoneNumber: phone,
-            otp: otp,
+            resetToken: token,
             newPassword: newPassword,
           );
       if (!mounted) return;
-      _cooldownTimer?.cancel();
       setState(() {
         _isLoading = false;
+        _resetToken = null;
         _step = _ResetStep.success;
         _errorMessage = null;
         _statusMessage = null;
@@ -328,8 +382,9 @@ class _ForgotPasswordResetContentState
       textDirection: TextDirection.rtl,
       child: switch (_step) {
         _ResetStep.enterPhone => _buildPhoneStep(context, semantic),
-        _ResetStep.enterOtpAndPassword =>
-          _buildOtpAndPasswordStep(context, semantic),
+        _ResetStep.verifyOtp => _buildVerifyOtpStep(context, semantic),
+        _ResetStep.enterNewPassword =>
+          _buildNewPasswordStep(context, semantic),
         _ResetStep.success => _buildSuccessStep(context, semantic),
       },
     );
@@ -423,7 +478,7 @@ class _ForgotPasswordResetContentState
     );
   }
 
-  Widget _buildOtpAndPasswordStep(
+  Widget _buildVerifyOtpStep(
     BuildContext context,
     AppSemanticColors semantic,
   ) {
@@ -433,7 +488,7 @@ class _ForgotPasswordResetContentState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'استعادة كلمة المرور',
+          'أدخل كود التحقق',
           textAlign: TextAlign.center,
           style: TextStyle(
             color: semantic.textPrimary,
@@ -460,8 +515,10 @@ class _ForgotPasswordResetContentState
               onPressed: _isLoading
                   ? null
                   : () {
+                      _cooldownTimer?.cancel();
                       setState(() {
                         _step = _ResetStep.enterPhone;
+                        _secondsRemaining = 0;
                         _errorMessage = null;
                         _statusMessage = null;
                       });
@@ -472,7 +529,7 @@ class _ForgotPasswordResetContentState
         ),
         if (_statusMessage != null) ...[
           _FeedbackBanner(message: _statusMessage!, isError: false),
-          SizedBox(height: context.rsV(10)),
+          SizedBox(height: context.rsV(12)),
         ],
         OtpSixDigitField(
           key: _otpFieldKey,
@@ -485,8 +542,12 @@ class _ForgotPasswordResetContentState
               _errorMessage = null;
             });
           },
+          onCompleted: (code) {
+            _otpCode = code;
+            unawaited(_verifyResetOtp());
+          },
         ),
-        SizedBox(height: context.rsV(4)),
+        SizedBox(height: context.rsV(6)),
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -508,7 +569,61 @@ class _ForgotPasswordResetContentState
             ),
           ],
         ),
-        SizedBox(height: context.rsV(8)),
+        if (_errorMessage != null) ...[
+          SizedBox(height: context.rsV(10)),
+          _FeedbackBanner(message: _errorMessage!, isError: true),
+        ],
+        SizedBox(height: context.rsV(14)),
+        PrimaryButton(
+          key: const Key('forgotVerifyOtpBtn'),
+          label: _isLoading ? 'جارٍ التحقق من الكود...' : 'تأكيد الكود',
+          variant: ButtonVariant.solid,
+          onPressed: _isLoading ? null : _verifyResetOtp,
+        ),
+        _buildSecondarySupportSection(context, semantic),
+      ],
+    );
+  }
+
+  Widget _buildNewPasswordStep(
+    BuildContext context,
+    AppSemanticColors semantic,
+  ) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: Container(
+            width: context.rs(52),
+            height: context.rs(52),
+            decoration: BoxDecoration(
+              color: AppColors.grade3Canvas.withValues(alpha: 0.12),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.verified_user_rounded,
+              color: AppColors.grade3Canvas,
+              size: 26,
+            ),
+          ),
+        ),
+        SizedBox(height: context.rsV(10)),
+        Text(
+          'تعيين كلمة مرور جديدة',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: semantic.textPrimary,
+            fontSize: context.rsFont(19),
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        SizedBox(height: context.rsV(10)),
+        const _FeedbackBanner(
+          message: 'تم التحقق من الرقم بنجاح، اكتب كلمة المرور الجديدة',
+          isError: false,
+        ),
+        SizedBox(height: context.rsV(14)),
         TextField(
           key: const Key('forgotNewPasswordField'),
           controller: _newPasswordController,
@@ -524,7 +639,9 @@ class _ForgotPasswordResetContentState
             suffixIcon: IconButton(
               onPressed: () => setState(() => _obscureNew = !_obscureNew),
               icon: Icon(
-                _obscureNew ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                _obscureNew
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
               ),
             ),
             border: OutlineInputBorder(
@@ -563,7 +680,7 @@ class _ForgotPasswordResetContentState
           SizedBox(height: context.rsV(10)),
           _FeedbackBanner(message: _errorMessage!, isError: true),
         ],
-        SizedBox(height: context.rsV(14)),
+        SizedBox(height: context.rsV(16)),
         PrimaryButton(
           key: const Key('forgotResetSubmitBtn'),
           label: _isLoading ? 'جارٍ تغيير كلمة المرور...' : 'تغيير كلمة المرور',
