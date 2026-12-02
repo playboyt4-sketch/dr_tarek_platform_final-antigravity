@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:dr_tarek_platform/core/routing/app_routes.dart';
 import 'package:dr_tarek_platform/core/security/biometric_lock_service.dart';
 import 'package:dr_tarek_platform/core/theme/app_theme.dart';
+import 'package:dr_tarek_platform/features/authentication/data/remember_me_prefs.dart';
 import 'package:dr_tarek_platform/features/authentication/domain/entities/auth_user.dart';
 import 'package:dr_tarek_platform/features/authentication/domain/entities/session_state.dart';
 import 'package:dr_tarek_platform/features/authentication/domain/repositories/auth_repository.dart';
@@ -35,6 +36,49 @@ class _FakeBiometricClient implements BiometricAuthClient {
   }) async {
     authCalls++;
     return nextResult;
+  }
+}
+
+class _InMemoryCredentialStore implements BiometricCredentialStore {
+  final Map<String, SavedAccountCredential> entries = {};
+
+  @override
+  Future<void> deleteCredential(String rawPhone) async {
+    entries.remove(rawPhone.trim());
+  }
+
+  @override
+  Future<SavedAccountCredential?> readCredential(String rawPhone) async {
+    return entries[rawPhone.trim()];
+  }
+
+  @override
+  Future<void> saveCredential({
+    required String rawPhone,
+    required String password,
+    bool biometricEnabled = true,
+  }) async {
+    final phone = rawPhone.trim();
+    entries[phone] = SavedAccountCredential(
+      phoneNumber: phone,
+      password: password,
+      biometricEnabled: biometricEnabled,
+    );
+  }
+
+  @override
+  Future<void> updatePasswordIfSaved({
+    required String rawPhone,
+    required String newPassword,
+  }) async {
+    final phone = rawPhone.trim();
+    final existing = entries[phone];
+    if (existing == null) return;
+    entries[phone] = SavedAccountCredential(
+      phoneNumber: phone,
+      password: newPassword,
+      biometricEnabled: existing.biometricEnabled,
+    );
   }
 }
 
@@ -108,7 +152,7 @@ void main() {
   });
 
   testWidgets(
-    'LoginScreen shows Face ID quick login for saved session and enters Home without redundant backend login',
+    'LoginScreen starts empty with no Face ID button, and auto-triggers Face ID when typing a saved phone',
     (tester) async {
       tester.view.physicalSize = const Size(393, 852);
       tester.view.devicePixelRatio = 1.0;
@@ -117,6 +161,11 @@ void main() {
       final bioClient = _FakeBiometricClient();
       final bioService = BiometricLockService(client: bioClient, isWeb: false);
       final authRepo = _CountingAuthRepo();
+      final credStore = _InMemoryCredentialStore();
+      await credStore.saveCredential(
+        rawPhone: '01098173500',
+        password: 'SavedPassword123',
+      );
 
       final router = GoRouter(
         initialLocation: AppRoutes.loginPath,
@@ -142,6 +191,7 @@ void main() {
             sessionProvider.overrideWith(_FixedSessionController.new),
             initialBiometricLockEnabledProvider.overrideWithValue(true),
             biometricLockServiceProvider.overrideWithValue(bioService),
+            biometricCredentialStoreProvider.overrideWithValue(credStore),
             dashboardSubjectsProvider.overrideWith(
               (ref) => Stream.value(const <DashboardSubject>[]),
             ),
@@ -156,11 +206,25 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final bioBtn = find.byKey(const ValueKey('biometricQuickLoginButton'));
-      expect(bioBtn, findsOneWidget);
-      expect(find.text('01098173500'), findsOneWidget);
+      // Fields start completely empty and no Face ID button/text exists.
+      expect(find.text('الدخول بـ Face ID'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('biometricQuickLoginButton')),
+        findsNothing,
+      );
+      final phoneField = tester.widget<TextFormField>(
+        find.byType(TextFormField).at(0),
+      );
+      final passField = tester.widget<TextFormField>(
+        find.byType(TextFormField).at(1),
+      );
+      expect(phoneField.controller!.text, isEmpty);
+      expect(passField.controller!.text, isEmpty);
+      expect(bioClient.authCalls, 0);
 
-      await tester.tap(bioBtn);
+      // Typing the saved 11-digit Egyptian phone automatically runs Face ID
+      // and enters Home without redundant backend login.
+      await tester.enterText(find.byType(TextFormField).at(0), '01098173500');
       await tester.pumpAndSettle();
 
       expect(bioClient.authCalls, 1);

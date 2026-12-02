@@ -12,6 +12,7 @@ import '../../../../core/validators/egyptian_phone.dart';
 import '../../../../core/widgets/primary_button.dart';
 import '../../../membership/presentation/widgets/center_phone_actions.dart';
 import '../../data/datasources/whatsapp_otp_remote_datasource.dart';
+import '../../data/remember_me_prefs.dart';
 import '../screens/otp_verification_screen.dart' show formatWhatsAppDisplayPhone;
 import 'otp_six_digit_field.dart';
 
@@ -351,6 +352,12 @@ class _ForgotPasswordResetContentState
             resetToken: token,
             newPassword: newPassword,
           );
+      unawaited(
+        ref.read(biometricCredentialStoreProvider).updatePasswordIfSaved(
+              rawPhone: phone,
+              newPassword: newPassword,
+            ),
+      );
       if (!mounted) return;
       setState(() {
         _isLoading = false;

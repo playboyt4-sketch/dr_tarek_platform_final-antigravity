@@ -5,12 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:dr_tarek_platform/core/di/auth_providers.dart';
 import 'package:dr_tarek_platform/core/errors/failure.dart';
 import 'package:dr_tarek_platform/core/localization/locale_controller.dart';
+import 'package:dr_tarek_platform/core/security/biometric_lock_service.dart';
 import 'package:dr_tarek_platform/features/authentication/data/datasources/whatsapp_otp_remote_datasource.dart';
+import 'package:dr_tarek_platform/features/authentication/data/remember_me_prefs.dart';
 import 'package:dr_tarek_platform/features/authentication/domain/entities/auth_user.dart';
 import 'package:dr_tarek_platform/features/authentication/domain/repositories/auth_repository.dart';
 import 'package:dr_tarek_platform/features/authentication/domain/repositories/password_reset_repository.dart';
@@ -210,6 +213,70 @@ class _FakeWhatsAppOtpService implements WhatsAppOtpService {
   }
 }
 
+class _FakeBiometricClient implements BiometricAuthClient {
+  int authCalls = 0;
+  bool supported = true;
+  bool nextResult = true;
+
+  @override
+  Future<bool> get canCheckBiometrics async => supported;
+
+  @override
+  Future<bool> isDeviceSupported() async => supported;
+
+  @override
+  Future<bool> authenticate({
+    required String localizedReason,
+    required AuthenticationOptions options,
+  }) async {
+    authCalls++;
+    return nextResult;
+  }
+}
+
+class _InMemoryBiometricCredentialStore implements BiometricCredentialStore {
+  final Map<String, SavedAccountCredential> credentials = {};
+
+  @override
+  Future<void> deleteCredential(String rawPhone) async {
+    credentials.remove(rawPhone.trim());
+  }
+
+  @override
+  Future<SavedAccountCredential?> readCredential(String rawPhone) async {
+    return credentials[rawPhone.trim()];
+  }
+
+  @override
+  Future<void> saveCredential({
+    required String rawPhone,
+    required String password,
+    bool biometricEnabled = true,
+  }) async {
+    final phone = rawPhone.trim();
+    credentials[phone] = SavedAccountCredential(
+      phoneNumber: phone,
+      password: password,
+      biometricEnabled: biometricEnabled,
+    );
+  }
+
+  @override
+  Future<void> updatePasswordIfSaved({
+    required String rawPhone,
+    required String newPassword,
+  }) async {
+    final phone = rawPhone.trim();
+    final existing = credentials[phone];
+    if (existing == null) return;
+    credentials[phone] = SavedAccountCredential(
+      phoneNumber: phone,
+      password: newPassword,
+      biometricEnabled: existing.biometricEnabled,
+    );
+  }
+}
+
 Future<void> _pumpLogin(
   WidgetTester tester, {
   required _FakeAuthRepository authRepository,
@@ -217,6 +284,9 @@ Future<void> _pumpLogin(
   bool deviceAllowed = true,
   _FakePasswordResetRepository? passwordResetRepository,
   _FakeWhatsAppOtpService? whatsappOtpService,
+  _InMemoryBiometricCredentialStore? credentialStore,
+  _FakeBiometricClient? biometricClient,
+  bool biometricEnabled = false,
   Size size = const Size(393, 852),
 }) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -227,6 +297,9 @@ Future<void> _pumpLogin(
   final passwordReset =
       passwordResetRepository ?? _FakePasswordResetRepository();
   final otpService = whatsappOtpService ?? _FakeWhatsAppOtpService();
+  final store = credentialStore ?? _InMemoryBiometricCredentialStore();
+  final bioClient = biometricClient ?? _FakeBiometricClient();
+  final bioService = BiometricLockService(client: bioClient, isWeb: false);
 
   await tester.pumpWidget(
     ProviderScope(
@@ -245,6 +318,9 @@ Future<void> _pumpLogin(
         ),
         passwordResetRepositoryProvider.overrideWithValue(passwordReset),
         whatsappOtpServiceProvider.overrideWithValue(otpService),
+        biometricCredentialStoreProvider.overrideWithValue(store),
+        biometricLockServiceProvider.overrideWithValue(bioService),
+        initialBiometricLockEnabledProvider.overrideWithValue(biometricEnabled),
         initialLocaleProvider.overrideWithValue(const Locale('ar')),
       ],
       child: const MaterialApp(
@@ -660,6 +736,231 @@ void main() {
       expect(otpService.sentResetPhones, isEmpty);
       expect(find.byKey(const Key('forgotOtpBox_0')), findsNothing);
     });
+  });
+
+  group('Multi-account secure storage & automatic Face ID login', () {
+    testWidgets(
+      'opens with completely empty phone & password fields and no Face ID button/text',
+      (tester) async {
+        final store = _InMemoryBiometricCredentialStore();
+        await store.saveCredential(
+          rawPhone: '01006541018',
+          password: 'SavedPassword1',
+        );
+        final bioClient = _FakeBiometricClient();
+
+        await _pumpLogin(
+          tester,
+          authRepository: _FakeAuthRepository(),
+          claims: null,
+          credentialStore: store,
+          biometricClient: bioClient,
+          biometricEnabled: true,
+        );
+
+        final phoneField = tester.widget<TextFormField>(
+          find.byType(TextFormField).at(0),
+        );
+        final passwordField = tester.widget<TextFormField>(
+          find.byType(TextFormField).at(1),
+        );
+        expect(phoneField.controller!.text, isEmpty);
+        expect(passwordField.controller!.text, isEmpty);
+        expect(find.textContaining('Face ID'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('biometricQuickLoginButton')),
+          findsNothing,
+        );
+        expect(bioClient.authCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'typing a saved phone auto-triggers Face ID and logs in automatically',
+      (tester) async {
+        final store = _InMemoryBiometricCredentialStore();
+        await store.saveCredential(
+          rawPhone: '01006541018',
+          password: 'SavedPassword1',
+        );
+        final bioClient = _FakeBiometricClient()..nextResult = true;
+        final authRepo = _FakeAuthRepository(
+          onLogin: (phone, password) async => _student(),
+        );
+
+        await _pumpLogin(
+          tester,
+          authRepository: authRepo,
+          claims: _approvedClaims,
+          credentialStore: store,
+          biometricClient: bioClient,
+          biometricEnabled: true,
+        );
+
+        await tester.enterText(find.byType(TextFormField).at(0), '01006541018');
+        await tester.pumpAndSettle();
+
+        expect(bioClient.authCalls, 1);
+        expect(authRepo.loginCalls, 1);
+        expect(authRepo.lastPhone, '01006541018');
+        expect(authRepo.lastPassword, 'SavedPassword1');
+      },
+    );
+
+    testWidgets(
+      'cancelled Face ID does not loop and allows manual password login',
+      (tester) async {
+        final store = _InMemoryBiometricCredentialStore();
+        await store.saveCredential(
+          rawPhone: '01006541018',
+          password: 'SavedPassword1',
+        );
+        final bioClient = _FakeBiometricClient()..nextResult = false;
+        final authRepo = _FakeAuthRepository(
+          onLogin: (phone, password) async => _student(),
+        );
+
+        await _pumpLogin(
+          tester,
+          authRepository: authRepo,
+          claims: _approvedClaims,
+          credentialStore: store,
+          biometricClient: bioClient,
+          biometricEnabled: true,
+        );
+
+        await tester.enterText(find.byType(TextFormField).at(0), '01006541018');
+        await tester.pumpAndSettle();
+
+        // Triggered once, cancelled -> never re-triggered in a loop.
+        expect(bioClient.authCalls, 1);
+        expect(authRepo.loginCalls, 0);
+
+        // User enters password manually and signs in cleanly.
+        await tester.enterText(find.byType(TextFormField).at(1), 'ManualPass99');
+        await _tapLogin(tester);
+        await tester.pumpAndSettle();
+
+        expect(bioClient.authCalls, 1);
+        expect(authRepo.loginCalls, 1);
+        expect(authRepo.lastPassword, 'ManualPass99');
+        // Saved password for this phone is updated automatically.
+        expect(
+          (await store.readCredential('01006541018'))?.password,
+          'ManualPass99',
+        );
+      },
+    );
+
+    testWidgets(
+      'typing an unsaved phone does not trigger Face ID and saves alongside existing accounts',
+      (tester) async {
+        final store = _InMemoryBiometricCredentialStore();
+        await store.saveCredential(
+          rawPhone: '01006541018',
+          password: 'FirstAccountPass',
+        );
+        final bioClient = _FakeBiometricClient()..nextResult = true;
+        final authRepo = _FakeAuthRepository(
+          onLogin: (phone, password) async => AuthUser(
+            id: 'student-2',
+            fullName: 'Second Student',
+            phoneNumber: phone,
+            role: 'student',
+            approvalStatus: 'approved',
+            accountStatus: 'active',
+          ),
+        );
+
+        await _pumpLogin(
+          tester,
+          authRepository: authRepo,
+          claims: _approvedClaims,
+          credentialStore: store,
+          biometricClient: bioClient,
+          biometricEnabled: true,
+        );
+
+        // Unsaved 11-digit Egyptian phone -> Face ID must NOT fire.
+        await tester.enterText(find.byType(TextFormField).at(0), '01115800180');
+        await tester.pumpAndSettle();
+
+        expect(bioClient.authCalls, 0);
+        final passwordField = tester.widget<TextFormField>(
+          find.byType(TextFormField).at(1),
+        );
+        expect(passwordField.controller!.text, isEmpty);
+
+        // Manual login succeeds and stores the second account WITHOUT erasing the first.
+        await tester.enterText(
+          find.byType(TextFormField).at(1),
+          'SecondAccountPass',
+        );
+        await _tapLogin(tester);
+        await tester.pumpAndSettle();
+
+        expect(authRepo.loginCalls, 1);
+        expect(
+          (await store.readCredential('01006541018'))?.password,
+          'FirstAccountPass',
+        );
+        expect(
+          (await store.readCredential('01115800180'))?.password,
+          'SecondAccountPass',
+        );
+      },
+    );
+
+    testWidgets(
+      'multiple saved accounts on the same device each trigger Face ID with their own password',
+      (tester) async {
+        final store = _InMemoryBiometricCredentialStore();
+        await store.saveCredential(
+          rawPhone: '01006541018',
+          password: 'PasswordOne',
+        );
+        await store.saveCredential(
+          rawPhone: '01115800180',
+          password: 'PasswordTwo',
+        );
+        final bioClient = _FakeBiometricClient()..nextResult = true;
+        final authRepo = _FakeAuthRepository(
+          onLogin: (phone, password) async => AuthUser(
+            id: 'u-$phone',
+            fullName: 'Student $phone',
+            phoneNumber: phone,
+            role: 'student',
+            approvalStatus: 'approved',
+            accountStatus: 'active',
+          ),
+        );
+
+        await _pumpLogin(
+          tester,
+          authRepository: authRepo,
+          claims: _approvedClaims,
+          credentialStore: store,
+          biometricClient: bioClient,
+          biometricEnabled: true,
+        );
+
+        // Account 2 typed -> auto Face ID logs in with PasswordTwo.
+        await tester.enterText(find.byType(TextFormField).at(0), '01115800180');
+        await tester.pumpAndSettle();
+
+        expect(bioClient.authCalls, 1);
+        expect(authRepo.lastPhone, '01115800180');
+        expect(authRepo.lastPassword, 'PasswordTwo');
+
+        // Switching to Account 1 -> auto Face ID logs in with PasswordOne.
+        await tester.enterText(find.byType(TextFormField).at(0), '01006541018');
+        await tester.pumpAndSettle();
+
+        expect(bioClient.authCalls, 2);
+        expect(authRepo.lastPhone, '01006541018');
+        expect(authRepo.lastPassword, 'PasswordOne');
+      },
+    );
   });
 
   group('Presentation-layer security (static)', () {

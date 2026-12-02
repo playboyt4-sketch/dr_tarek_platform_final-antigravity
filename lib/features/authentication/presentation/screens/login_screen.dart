@@ -112,13 +112,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   /// "Remember me" choice. Defaults to true (current behavior: the session
   /// survives app restarts); restored from persistence on init.
   bool _rememberMe = true;
-  String? _rememberedPhone;
-  String? _rememberedPassword;
-  bool _switchingAccount = false;
+
+  /// Loop-prevention guard: remembers the last 11-digit phone number for which
+  /// automatic Face ID was already attempted, so cancelling/failing never
+  /// re-triggers Face ID until the user edits the phone field.
+  String? _lastBiometricAttemptedPhone;
+  bool _checkingBiometricForPhone = false;
 
   @override
   void initState() {
     super.initState();
+    _phoneController.addListener(_onPhoneChanged);
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       try {
@@ -127,31 +132,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       } catch (_) {}
     });
 
-    final initialSession = ref.read(sessionProvider).asData?.value;
-    if (initialSession is SessionAuthenticated &&
-        _phoneController.text.isEmpty) {
-      _phoneController.text = initialSession.user.phoneNumber;
-    }
-
     loadRememberMeChoice().then((rememberMe) {
       if (!mounted || rememberMe == _rememberMe) return;
       setState(() => _rememberMe = rememberMe);
-    });
-    loadRememberedPhone().then((phone) {
-      if (!mounted || phone == null || phone.isEmpty) return;
-      _rememberedPhone = phone;
-      if (_phoneController.text.isEmpty && !_switchingAccount) {
-        _phoneController.text = phone;
-      }
-      if (mounted) setState(() {});
-    });
-    loadRememberedPassword().then((password) {
-      if (!mounted || password == null || password.isEmpty) return;
-      _rememberedPassword = password;
-      if (_passwordController.text.isEmpty && !_switchingAccount) {
-        _passwordController.text = password;
-      }
-      if (mounted) setState(() {});
     });
   }
 
@@ -164,6 +147,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   void dispose() {
+    _phoneController.removeListener(_onPhoneChanged);
     _phoneController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -173,8 +157,62 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     if (value == _rememberMe) return;
     setState(() => _rememberMe = value);
     saveRememberMeChoice(value);
-    if (!value) {
-      clearRememberedCredentials();
+  }
+
+  void _onPhoneChanged() {
+    final normalized = normalizeEgyptianPhone(_phoneController.text);
+    if (!isValidEgyptianPhone(normalized)) {
+      _lastBiometricAttemptedPhone = null;
+      return;
+    }
+    if (_isSubmitting ||
+        _checkingBiometricForPhone ||
+        normalized == _lastBiometricAttemptedPhone) {
+      return;
+    }
+    _lastBiometricAttemptedPhone = normalized;
+    unawaited(_maybeAutoBiometricLogin(normalized));
+  }
+
+  Future<void> _maybeAutoBiometricLogin(String normalizedPhone) async {
+    _checkingBiometricForPhone = true;
+    try {
+      final biometricEnabled = ref.read(biometricLockEnabledProvider);
+      if (!biometricEnabled) return;
+
+      final bioService = ref.read(biometricLockServiceProvider);
+      final supported = await bioService.isBiometricSupported();
+      if (!mounted || !supported) return;
+
+      final saved = await ref
+          .read(biometricCredentialStoreProvider)
+          .readCredential(normalizedPhone);
+      if (!mounted ||
+          saved == null ||
+          !saved.biometricEnabled ||
+          saved.password.isEmpty) {
+        return;
+      }
+
+      if (normalizeEgyptianPhone(_phoneController.text) != normalizedPhone ||
+          _isSubmitting) {
+        return;
+      }
+
+      final verified = await bioService.authenticate(
+        localizedReason: 'تسجيل الدخول السريع باستخدام Face ID / البصمة',
+      );
+      if (!mounted || !verified) return;
+
+      if (normalizeEgyptianPhone(_phoneController.text) != normalizedPhone ||
+          _isSubmitting) {
+        return;
+      }
+
+      _passwordController.text = saved.password;
+      await _login(fromBiometric: true);
+    } finally {
+      _checkingBiometricForPhone = false;
     }
   }
 
@@ -244,100 +282,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     } catch (_) {}
   }
 
-  Future<void> _switchToAnotherAccount() async {
-    setState(() {
-      _switchingAccount = true;
-      _terminalMessage = null;
-      _phoneController.clear();
-      _passwordController.clear();
-    });
-    final currentSession = ref.read(sessionProvider).asData?.value;
-    if (currentSession is SessionAuthenticated) {
-      unawaited(ref.read(sessionProvider.notifier).logout());
-    }
-  }
-
-  Future<void> _quickFaceIdLogin({SessionAuthenticated? savedSession}) async {
-    if (_isSubmitting) return;
-    setState(() {
-      _terminalMessage = null;
-      _isSubmitting = true;
-    });
-    try {
-      final verified = await ref
-          .read(biometricLockServiceProvider)
-          .authenticate(
-            localizedReason: 'تسجيل الدخول السريع باستخدام Face ID / البصمة',
-          );
-      if (!mounted || !verified) return;
-
-      final activeSession = savedSession ??
-          (ref.read(sessionProvider).asData?.value is SessionAuthenticated
-              ? ref.read(sessionProvider).asData?.value as SessionAuthenticated
-              : null);
-      final typedPhone = normalizeEgyptianPhone(_phoneController.text);
-      if (activeSession != null &&
-          !_switchingAccount &&
-          (typedPhone.isEmpty ||
-              typedPhone ==
-                  normalizeEgyptianPhone(activeSession.user.phoneNumber))) {
-        await _enterSavedSession(activeSession);
-        return;
-      }
-
-      final savedPhone = _rememberedPhone ?? await loadRememberedPhone();
-      final savedPassword =
-          _rememberedPassword ?? await loadRememberedPassword();
-      if (!mounted) return;
-      if (savedPhone == null ||
-          savedPhone.isEmpty ||
-          savedPassword == null ||
-          savedPassword.isEmpty) {
-        setState(() {
-          _terminalMessage = 'يرجى كتابة رقم الهاتف وكلمة المرور أولاً.';
-        });
-        return;
-      }
-      _phoneController.text = savedPhone;
-      _passwordController.text = savedPassword;
-      await ref.read(authProvider.notifier).login(
-            phoneNumber: savedPhone.trim(),
-            password: savedPassword,
-          );
-      if (!mounted) return;
-      final authState = ref.read(authProvider);
-      if (authState.hasError || authState.value == null) return;
-      final session = await _resolveSessionAfterAuth();
-      if (!mounted) return;
-      if (session is SessionAuthenticated) {
-        await _enterSavedSession(session);
-      } else if (session is! SessionError) {
-        setState(() => _terminalMessage = _messageFor(session));
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isSubmitting = false);
-      }
-    }
-  }
-
-  Future<void> _login() async {
+  Future<void> _login({bool fromBiometric = false}) async {
     if (_isSubmitting) return;
     final activeSession = ref.read(sessionProvider).asData?.value;
     final typedPhone = normalizeEgyptianPhone(_phoneController.text);
-    final hasPassword = _passwordController.text.isNotEmpty;
 
-    // Fast path: if an active authenticated session for this exact phone is
-    // already loaded on the device and either no password change is requested
-    // or it matches the remembered password, enter Home immediately without a
-    // redundant Cloud Function sign-in roundtrip.
-    if (!_switchingAccount &&
+    // Fast path: when unlocked via automatic Face ID and an authenticated
+    // session for this exact phone is already active, enter Home immediately
+    // without a redundant Cloud Function sign-in roundtrip.
+    if (fromBiometric &&
         activeSession is SessionAuthenticated &&
         typedPhone.isNotEmpty &&
-        typedPhone == normalizeEgyptianPhone(activeSession.user.phoneNumber) &&
-        ((_rememberedPassword != null &&
-                _passwordController.text == _rememberedPassword) ||
-            !hasPassword)) {
+        typedPhone == normalizeEgyptianPhone(activeSession.user.phoneNumber)) {
       await _enterSavedSession(activeSession);
       return;
     }
@@ -371,20 +327,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       final session = await _resolveSessionAfterAuth();
       if (!mounted) return;
 
-      // Authenticated → role home. The GoRouter session redirect guards the
-      // same invariant for deep links / restored URLs.
+      // Authenticated → role home. Save/update this account's encrypted
+      // credential alongside any other accounts already stored on-device.
       if (session is SessionAuthenticated) {
-        if (_rememberMe) {
-          unawaited(saveRememberedPhone(
-            rememberMe: true,
-            phone: _phoneController.text.trim(),
-          ));
-          unawaited(saveRememberedPassword(
-            rememberMe: true,
-            password: _passwordController.text,
-          ));
-        } else {
-          unawaited(clearRememberedCredentials());
+        final shouldSaveCredential =
+            _rememberMe || ref.read(biometricLockEnabledProvider);
+        if (shouldSaveCredential) {
+          unawaited(
+            ref.read(biometricCredentialStoreProvider).saveCredential(
+                  rawPhone: _phoneController.text.trim(),
+                  password: _passwordController.text,
+                  biometricEnabled: true,
+                ),
+          );
         }
         if (!mounted) return;
         TextInput.finishAutofillContext(shouldSave: true);
@@ -409,10 +364,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           final retry = await ref.read(sessionProvider.future);
           if (!mounted) return;
           if (retry is SessionAuthenticated) {
-            await saveRememberedPhone(
-              rememberMe: _rememberMe,
-              phone: _phoneController.text.trim(),
-            );
             if (!mounted) return;
             TextInput.finishAutofillContext(shouldSave: true);
             try { context.goNamed(_homeRouteForRole(retry.user.role)); } catch (_) {}
@@ -488,32 +439,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<AsyncValue<SessionState>>(sessionProvider, (_, next) {
-      final session = next.asData?.value;
-      if (session is SessionAuthenticated &&
-          !_switchingAccount &&
-          _phoneController.text.isEmpty) {
-        _phoneController.text = session.user.phoneNumber;
-      }
-    });
-
     final l10n = AppLocalizations.of(context);
     final authState = ref.watch(authProvider);
     final sessionState = ref.watch(sessionProvider);
-    final biometricSupported =
-        ref.watch(biometricSupportedProvider).asData?.value ?? false;
-    final biometricEnabled = ref.watch(biometricLockEnabledProvider);
-    final savedSession = (!_switchingAccount &&
-            sessionState.asData?.value is SessionAuthenticated)
-        ? sessionState.asData!.value as SessionAuthenticated
-        : null;
-    final hasRememberedCreds = (_rememberedPhone?.isNotEmpty ?? false) &&
-        (_rememberedPassword?.isNotEmpty ?? false);
-    final showFaceIdQuickAction = biometricSupported &&
-        biometricEnabled &&
-        (savedSession != null || hasRememberedCreds);
-    final showSavedSessionAction = savedSession != null;
-    final hasQuickAccessRow = showFaceIdQuickAction || showSavedSessionAction;
 
     final isLoading =
         _isSubmitting || authState.isLoading || sessionState.isLoading;
@@ -539,9 +467,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             final backY = heroY + context.rsV(12);
             final titleY = heroY + heroHeight + context.rsV(12);
             final phoneY = titleY + context.rsV(32);
-            final formEstimatedHeight = 208.0 +
-                (authError != null ? 36.0 : 0.0) +
-                (hasQuickAccessRow ? 56.0 : 0.0);
+            final formEstimatedHeight = 208.0 + (authError != null ? 36.0 : 0.0);
             final buttonY = isKeyboardOpen
                 ? phoneY + formEstimatedHeight + context.rsV(20)
                 : math.max(
@@ -808,112 +734,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                   ],
                                 ),
                               ),
-                              if (hasQuickAccessRow) ...[
-                                const SizedBox(height: 10),
-                                Row(
-                                  children: [
-                                    if (showFaceIdQuickAction)
-                                      Expanded(
-                                        child: OutlinedButton.icon(
-                                          key: const ValueKey(
-                                            'biometricQuickLoginButton',
-                                          ),
-                                          onPressed: isLoading
-                                              ? null
-                                              : () => _quickFaceIdLogin(
-                                                    savedSession: savedSession,
-                                                  ),
-                                          style: OutlinedButton.styleFrom(
-                                            foregroundColor: semantic.primary,
-                                            side: BorderSide(
-                                              color: semantic.primary,
-                                            ),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                            ),
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 10,
-                                            ),
-                                          ),
-                                          icon: const Icon(
-                                            Icons.face_rounded,
-                                            size: 18,
-                                          ),
-                                          label: const Text(
-                                            'الدخول بـ Face ID',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                    else if (savedSession != null)
-                                      Expanded(
-                                        child: OutlinedButton.icon(
-                                          key: const ValueKey(
-                                            'savedSessionContinueButton',
-                                          ),
-                                          onPressed: isLoading
-                                              ? null
-                                              : () => _enterSavedSession(
-                                                    savedSession,
-                                                  ),
-                                          style: OutlinedButton.styleFrom(
-                                            foregroundColor: semantic.primary,
-                                            side: BorderSide(
-                                              color: semantic.primary,
-                                            ),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                            ),
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 10,
-                                            ),
-                                          ),
-                                          icon: const Icon(
-                                            Icons.bolt_rounded,
-                                            size: 18,
-                                          ),
-                                          label: Text(
-                                            'دخول سريع (${savedSession.user.fullName.split(' ').first})',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    if (savedSession != null) ...[
-                                      const SizedBox(width: 8),
-                                      TextButton(
-                                        key: const ValueKey(
-                                          'switchAccountButton',
-                                        ),
-                                        onPressed: isLoading
-                                            ? null
-                                            : _switchToAnotherAccount,
-                                        child: Text(
-                                          'حساب آخر',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                            color: semantic.textSecondary,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ],
                               if (authError != null) ...[
                                 const SizedBox(height: 12),
                                 Text(

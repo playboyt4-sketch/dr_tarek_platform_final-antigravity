@@ -1,15 +1,163 @@
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../../core/validators/egyptian_phone.dart';
 
 /// Storage key for the login "Remember me" choice (default true = current
 /// behavior: the Firebase session survives app restarts).
 const String rememberMePrefsKey = 'remember_me';
-const String rememberedPhonePrefsKey = 'remembered_phone';
-const String rememberedPasswordStorageKey = 'remembered_password';
+
+/// Prefix for per-account encrypted credentials in [FlutterSecureStorage].
+const String biometricCredentialKeyPrefix = 'biometric_cred_';
 
 const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
   aOptions: AndroidOptions(resetOnError: true),
   iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
+);
+
+/// Builds the deterministic secure-storage key for a normalized Egyptian phone.
+String biometricCredentialKey(String rawPhone) {
+  final normalized = normalizeEgyptianPhone(rawPhone);
+  return '$biometricCredentialKeyPrefix$normalized';
+}
+
+/// Encrypted credential payload stored per Egyptian mobile number on-device.
+class SavedAccountCredential {
+  final String phoneNumber;
+  final String password;
+  final bool biometricEnabled;
+
+  const SavedAccountCredential({
+    required this.phoneNumber,
+    required this.password,
+    this.biometricEnabled = true,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'phone': phoneNumber,
+        'password': password,
+        'biometricEnabled': biometricEnabled,
+      };
+
+  static SavedAccountCredential? tryParse(
+    String rawJson, {
+    required String fallbackPhone,
+  }) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) return null;
+      final password = decoded['password'] as String?;
+      if (password == null || password.isEmpty) return null;
+      final phone = normalizeEgyptianPhone(
+        (decoded['phone'] as String?) ?? fallbackPhone,
+      );
+      if (!isValidEgyptianPhone(phone)) return null;
+      return SavedAccountCredential(
+        phoneNumber: phone,
+        password: password,
+        biometricEnabled: decoded['biometricEnabled'] != false,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Multi-account secure storage contract for per-phone biometric login.
+abstract interface class BiometricCredentialStore {
+  Future<SavedAccountCredential?> readCredential(String rawPhone);
+
+  Future<void> saveCredential({
+    required String rawPhone,
+    required String password,
+    bool biometricEnabled = true,
+  });
+
+  Future<void> updatePasswordIfSaved({
+    required String rawPhone,
+    required String newPassword,
+  });
+
+  Future<void> deleteCredential(String rawPhone);
+}
+
+/// Production implementation storing each account under its own encrypted key
+/// (`biometric_cred_{normalizedPhone}`) inside [FlutterSecureStorage], so
+/// multiple student accounts can coexist safely on the same device.
+class SecureBiometricCredentialStore implements BiometricCredentialStore {
+  final FlutterSecureStorage storage;
+
+  const SecureBiometricCredentialStore({
+    this.storage = _secureStorage,
+  });
+
+  @override
+  Future<SavedAccountCredential?> readCredential(String rawPhone) async {
+    final normalized = normalizeEgyptianPhone(rawPhone);
+    if (!isValidEgyptianPhone(normalized)) return null;
+    try {
+      final raw = await storage.read(key: biometricCredentialKey(normalized));
+      if (raw == null || raw.isEmpty) return null;
+      return SavedAccountCredential.tryParse(raw, fallbackPhone: normalized);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> saveCredential({
+    required String rawPhone,
+    required String password,
+    bool biometricEnabled = true,
+  }) async {
+    final normalized = normalizeEgyptianPhone(rawPhone);
+    if (!isValidEgyptianPhone(normalized) || password.isEmpty) return;
+    try {
+      final cred = SavedAccountCredential(
+        phoneNumber: normalized,
+        password: password,
+        biometricEnabled: biometricEnabled,
+      );
+      await storage.write(
+        key: biometricCredentialKey(normalized),
+        value: jsonEncode(cred.toJson()),
+      );
+    } catch (_) {
+      // Best-effort — login must never fail because of local keychain I/O.
+    }
+  }
+
+  @override
+  Future<void> updatePasswordIfSaved({
+    required String rawPhone,
+    required String newPassword,
+  }) async {
+    final normalized = normalizeEgyptianPhone(rawPhone);
+    if (!isValidEgyptianPhone(normalized) || newPassword.isEmpty) return;
+    final existing = await readCredential(normalized);
+    if (existing == null) return;
+    await saveCredential(
+      rawPhone: normalized,
+      password: newPassword,
+      biometricEnabled: existing.biometricEnabled,
+    );
+  }
+
+  @override
+  Future<void> deleteCredential(String rawPhone) async {
+    final normalized = normalizeEgyptianPhone(rawPhone);
+    if (!isValidEgyptianPhone(normalized)) return;
+    try {
+      await storage.delete(key: biometricCredentialKey(normalized));
+    } catch (_) {}
+  }
+}
+
+final biometricCredentialStoreProvider = Provider<BiometricCredentialStore>(
+  (ref) => const SecureBiometricCredentialStore(),
 );
 
 /// Reads the persisted "Remember me" choice (true when unset).
@@ -30,65 +178,4 @@ Future<void> saveRememberMeChoice(bool rememberMe) async {
   } catch (_) {
     // Persistence is a convenience — login must never fail because of it.
   }
-}
-
-/// Reads the persisted phone number if rememberMe is enabled.
-Future<String?> loadRememberedPhone() async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    final rememberMe = prefs.getBool(rememberMePrefsKey) ?? true;
-    if (!rememberMe) return null;
-    return prefs.getString(rememberedPhonePrefsKey);
-  } catch (_) {
-    return null;
-  }
-}
-
-/// Reads the persisted encrypted password from FlutterSecureStorage if rememberMe is enabled.
-Future<String?> loadRememberedPassword() async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    final rememberMe = prefs.getBool(rememberMePrefsKey) ?? true;
-    if (!rememberMe) return null;
-    return await _secureStorage.read(key: rememberedPasswordStorageKey);
-  } catch (_) {
-    return null;
-  }
-}
-
-/// Persists or clears the remembered phone number based on [rememberMe].
-/// NEVER stores passwords in SharedPreferences.
-Future<void> saveRememberedPhone({required bool rememberMe, String? phone}) async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    if (rememberMe && phone != null && phone.trim().isNotEmpty) {
-      await prefs.setString(rememberedPhonePrefsKey, phone.trim());
-    } else {
-      await prefs.remove(rememberedPhonePrefsKey);
-    }
-  } catch (_) {
-    // Best-effort
-  }
-}
-
-/// Persists or clears the remembered password in encrypted FlutterSecureStorage.
-Future<void> saveRememberedPassword({required bool rememberMe, String? password}) async {
-  try {
-    if (rememberMe && password != null && password.isNotEmpty) {
-      await _secureStorage.write(key: rememberedPasswordStorageKey, value: password);
-    } else {
-      await _secureStorage.delete(key: rememberedPasswordStorageKey);
-    }
-  } catch (_) {
-    // Best-effort
-  }
-}
-
-/// Clears all remembered credentials (both phone and password) immediately.
-Future<void> clearRememberedCredentials() async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(rememberedPhonePrefsKey);
-    await _secureStorage.delete(key: rememberedPasswordStorageKey);
-  } catch (_) {}
 }
