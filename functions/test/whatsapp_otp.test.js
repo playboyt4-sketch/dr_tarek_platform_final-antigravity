@@ -16,6 +16,7 @@ const {
   isStudentResetEligibleRole,
   normalizeOtpCodeInput,
   normalizeWhatsAppEgyptianPhone,
+  shouldFallbackFromTemplateToText,
   validateResetPasswordInput,
   verifyOtpHash,
 } = require("../lib/whatsapp_otp.js");
@@ -173,5 +174,12 @@ assert.equal(isStudentResetEligibleRole("student"), true);
 assert.equal(isStudentResetEligibleRole("new_student"), true);
 assert.equal(isStudentResetEligibleRole("admin"), false);
 assert.equal(isStudentResetEligibleRole("doctor"), false);
+
+// 8. Template -> text fallback rules (auth/test-list errors do NOT fall back; template rejections do).
+assert.equal(shouldFallbackFromTemplateToText(401, 190), false);
+assert.equal(shouldFallbackFromTemplateToText(400, 131030), false);
+assert.equal(shouldFallbackFromTemplateToText(404, 132001), true);
+assert.equal(shouldFallbackFromTemplateToText(400, 132012), true);
+assert.equal(shouldFallbackFromTemplateToText(400, 100), true);
 
 console.log("whatsapp_otp.test.js passed");

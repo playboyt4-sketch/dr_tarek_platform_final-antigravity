@@ -297,3 +297,20 @@ export function buildWhatsAppTextOtpPayload(
     },
   };
 }
+
+/**
+ * Determines whether a Meta template error should automatically fall back
+ * to a direct text OTP message (e.g. template unapproved/missing in Sandbox),
+ * while refusing to fall back on invalid/expired access tokens (401 / 190).
+ * @param {number} status HTTP status returned by Graph API.
+ * @param {number | undefined} errorCode Meta Graph error code.
+ * @return {boolean} True when text fallback should be attempted.
+ */
+export function shouldFallbackFromTemplateToText(
+  status: number,
+  errorCode: number | undefined,
+): boolean {
+  if (status === 401 || errorCode === 190) return false;
+  if (errorCode === 131030) return false; // Recipient phone not in allowed test list
+  return true;
+}

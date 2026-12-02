@@ -21,6 +21,7 @@ import {
   isStudentResetEligibleRole,
   normalizeOtpCodeInput,
   normalizeWhatsAppEgyptianPhone,
+  shouldFallbackFromTemplateToText,
   validateResetPasswordInput,
   type OtpPurpose,
   type OtpStoredRecord,
@@ -11659,17 +11660,30 @@ async function deliverWhatsAppOtp(
     if (templateResult.ok) {
       return "template";
     }
-    const canFallbackToText =
-      templateResult.errorCode === 132001 || // Template does not exist
-      templateResult.errorCode === 132015 || // Template paused/disabled
-      templateResult.errorCode === 100; // Parameter/component mismatch in template
+    const canFallbackToText = shouldFallbackFromTemplateToText(
+      templateResult.status,
+      templateResult.errorCode,
+    );
     console.warn("[WhatsAppOTP] Template delivery failed", {
       status: templateResult.status,
       errorCode: templateResult.errorCode,
       errorSubcode: templateResult.errorSubcode,
+      errorMessage: templateResult.errorMessage,
       canFallbackToText,
     });
     if (!canFallbackToText) {
+      if (templateResult.status === 401 || templateResult.errorCode === 190) {
+        throw new HttpsError(
+          "failed-precondition",
+          "انتهت صلاحية رمز الوصول (Access Token) لخدمة واتساب. يرجى تحديث التوكن من لوحة Meta.",
+        );
+      }
+      if (templateResult.errorCode === 131030) {
+        throw new HttpsError(
+          "failed-precondition",
+          "هذا الرقم غير مضاف في قائمة أرقام التجربة المسموح بها في Meta Sandbox.",
+        );
+      }
       throw new HttpsError(
         "unavailable",
         "تعذّر إرسال كود التحقق عبر واتساب. يرجى المحاولة مرة أخرى لاحقاً.",
