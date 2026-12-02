@@ -8,6 +8,21 @@ import {
   selectCanonicalPlanDoc,
 } from "./plan_resolution";
 import {
+  OTP_MAX_ATTEMPTS,
+  OTP_RESEND_COOLDOWN_MS,
+  OTP_TTL_MS,
+  OTP_VERIFIED_GRACE_MS,
+  buildWhatsAppTemplateOtpPayload,
+  buildWhatsAppTextOtpPayload,
+  evaluateOtpAttempt,
+  evaluateOtpSendEligibility,
+  generateOtpCode,
+  hashOtpCode,
+  normalizeOtpCodeInput,
+  normalizeWhatsAppEgyptianPhone,
+  type OtpStoredRecord,
+} from "./whatsapp_otp";
+import {
   buildLectureRestoreFields,
   buildStudentArchiveFields,
   buildStudentRestoreFields,
@@ -126,6 +141,8 @@ const SECRET_BUNNY_STORAGE_BASE_URL = defineSecret("BUNNY_STORAGE_BASE_URL");
 const SECRET_BUNNY_STORAGE_ZONE_NAME = defineSecret("BUNNY_STORAGE_ZONE_NAME");
 
 const SECRET_BUNNY_STORAGE_PASSWORD = defineSecret("BUNNY_STORAGE_PASSWORD");
+
+const SECRET_WHATSAPP_ACCESS_TOKEN = defineSecret("WHATSAPP_ACCESS_TOKEN");
 
 async function assertLoginNotLocked(scope: string, key: string): Promise<void> {
   const snap = await throttleRef(scope, key).get();
@@ -2347,15 +2364,32 @@ export const registerNewStudent = onCall(SECURE_CALL_OPTS, async (request) => {
     // Atomic ownership claim: re-check live owners and write the account in
     // the same transaction, serialized through phoneLockRef. A concurrent
     // registration for the same number can never both commit.
+    const waPhone = normalizeWhatsAppEgyptianPhone(phone)?.waPhone ?? null;
+    const otpRef = waPhone ? db.collection("otp_verifications").doc(waPhone) : null;
+
     await db.runTransaction(async (transaction) => {
-      const [duplicateSnap, lockSnap] = [
-        await transaction.get(db.collection("users").where("phone_number", "==", phone)),
-        await transaction.get(phoneLockRef),
-      ];
+      const [duplicateSnap, lockSnap, otpSnap] = await Promise.all([
+        transaction.get(db.collection("users").where("phone_number", "==", phone)),
+        transaction.get(phoneLockRef),
+        otpRef ? transaction.get(otpRef) : Promise.resolve(null),
+      ]);
       if (duplicateSnap.docs.some((doc) => doc.data()?.is_deleted !== true)) {
         throw new HttpsError("already-exists", "An account with this phone number already exists.");
       }
-      transaction.set(userRef, userData);
+      const otpData = otpSnap?.exists ? otpSnap.data() : null;
+      const isPhoneVerified = Boolean(
+        otpData &&
+        otpData.verified === true &&
+        Number(otpData.verified_expires_at_ms ?? 0) >= Date.now(),
+      );
+      transaction.set(userRef, {
+        ...userData,
+        phone_verified: isPhoneVerified,
+        phone_verified_at: isPhoneVerified ? now : null,
+      });
+      if (isPhoneVerified && otpRef) {
+        transaction.delete(otpRef);
+      }
       transaction.set(secretRef, {
         user_id: authUser!.uid,
         password_hash: passwordHash,
@@ -11540,6 +11574,372 @@ export const permanentlyDeleteArchivedItem = onCall(
       timestamp: FieldValue.serverTimestamp(),
     });
     return {success: true, entityType, targetId};
+  },
+);
+
+// ---------------------------------------------------------------------------
+// WhatsApp Cloud API Phone Verification (OTP ONLY)
+// ---------------------------------------------------------------------------
+
+interface WhatsAppGraphSendResult {
+  ok: boolean;
+  status: number;
+  errorCode?: number;
+  errorSubcode?: number;
+  errorMessage?: string;
+}
+
+async function postWhatsAppGraphMessage(
+  phoneNumberId: string,
+  accessToken: string,
+  payload: Record<string, unknown>,
+): Promise<WhatsAppGraphSendResult> {
+  const response = await fetch(
+    `https://graph.facebook.com/v21.0/${phoneNumberId}/messages`,
+    {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  const rawBody = await response.text();
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+  } catch {
+    parsed = {};
+  }
+  if (response.ok) {
+    return {ok: true, status: response.status};
+  }
+  const errObj = (parsed.error ?? {}) as Record<string, unknown>;
+  return {
+    ok: false,
+    status: response.status,
+    errorCode: typeof errObj.code === "number" ? errObj.code : undefined,
+    errorSubcode:
+      typeof errObj.error_subcode === "number" ? errObj.error_subcode : undefined,
+    errorMessage:
+      typeof errObj.message === "string" ? errObj.message : rawBody.slice(0, 300),
+  };
+}
+
+async function deliverWhatsAppOtp(
+  waPhone: string,
+  otpCode: string,
+): Promise<"template" | "text"> {
+  const phoneNumberId = getString(process.env.WHATSAPP_PHONE_NUMBER_ID);
+  const secretToken = getString(SECRET_WHATSAPP_ACCESS_TOKEN.value());
+  const envToken = getString(process.env.WHATSAPP_ACCESS_TOKEN);
+  const accessToken = secretToken ?? envToken;
+
+  if (!phoneNumberId || !accessToken) {
+    console.error("[WhatsAppOTP] Missing WHATSAPP_PHONE_NUMBER_ID or WHATSAPP_ACCESS_TOKEN.");
+    throw new HttpsError(
+      "failed-precondition",
+      "خدمة التحقق عبر واتساب غير مهيأة حالياً.",
+    );
+  }
+
+  const templateName = getString(process.env.WHATSAPP_OTP_TEMPLATE_NAME) ?? "student_otp";
+  const templateLang = getString(process.env.WHATSAPP_OTP_TEMPLATE_LANG) ?? "en_US";
+
+  if (templateName.toLowerCase() !== "none") {
+    const templateResult = await postWhatsAppGraphMessage(
+      phoneNumberId,
+      accessToken,
+      buildWhatsAppTemplateOtpPayload(waPhone, otpCode, templateName, templateLang),
+    );
+    if (templateResult.ok) {
+      return "template";
+    }
+    const canFallbackToText =
+      templateResult.errorCode === 132001 || // Template does not exist
+      templateResult.errorCode === 132015 || // Template paused/disabled
+      templateResult.errorCode === 100; // Parameter/component mismatch in template
+    console.warn("[WhatsAppOTP] Template delivery failed", {
+      status: templateResult.status,
+      errorCode: templateResult.errorCode,
+      errorSubcode: templateResult.errorSubcode,
+      canFallbackToText,
+    });
+    if (!canFallbackToText) {
+      throw new HttpsError(
+        "unavailable",
+        "تعذّر إرسال كود التحقق عبر واتساب. يرجى المحاولة مرة أخرى لاحقاً.",
+      );
+    }
+  }
+
+  const textResult = await postWhatsAppGraphMessage(
+    phoneNumberId,
+    accessToken,
+    buildWhatsAppTextOtpPayload(waPhone, otpCode),
+  );
+  if (textResult.ok) {
+    return "text";
+  }
+
+  console.error("[WhatsAppOTP] Text delivery failed", {
+    status: textResult.status,
+    errorCode: textResult.errorCode,
+    errorSubcode: textResult.errorSubcode,
+    errorMessage: textResult.errorMessage,
+  });
+
+  if (textResult.errorCode === 131047) {
+    throw new HttpsError(
+      "failed-precondition",
+      "يرجى إرسال رسالة إلى رقم الواتساب التجريبي الخاص بالمنصة أولاً لفتح نافذة التجربة ثم المحاولة مجدداً.",
+    );
+  }
+  throw new HttpsError(
+    "unavailable",
+    "تعذّر إرسال كود التحقق عبر واتساب. يرجى المحاولة مرة أخرى لاحقاً.",
+  );
+}
+
+/**
+ * Sends a 6-digit OTP verification code exclusively via WhatsApp Cloud API.
+ * Enforces 60s resend cooldown, 5-minute TTL, max 5 verification attempts, and SHA-256 storage.
+ */
+export const sendWhatsAppOtp = onCall(
+  {
+    ...SECURE_CALL_OPTS,
+    secrets: [SECRET_WHATSAPP_ACCESS_TOKEN],
+  },
+  async (request) => {
+    const normalized = normalizeWhatsAppEgyptianPhone(request.data?.phoneNumber);
+    if (!normalized) {
+      throw new HttpsError(
+        "invalid-argument",
+        "يرجى إدخال رقم موبايل مصري صحيح (مثل 010xxxxxxxx).",
+      );
+    }
+
+    const callerUid = request.auth?.uid ?? null;
+    const owner = await findLiveUserByPhone(
+      normalized.localPhone,
+      callerUid ?? undefined,
+    );
+    if (owner) {
+      throw new HttpsError(
+        "already-exists",
+        "رقم الموبايل هذا مسجّل بالفعل في حساب آخر.",
+      );
+    }
+
+    const otpCode = generateOtpCode();
+    const codeHash = hashOtpCode(normalized.waPhone, otpCode);
+    const otpRef = db.collection("otp_verifications").doc(normalized.waPhone);
+
+    let previousSnapshotData: FirebaseFirestore.DocumentData | null = null;
+
+    const sendGate = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(otpRef);
+      const nowMs = Date.now();
+      const existingData = snap.exists ? (snap.data() as OtpStoredRecord) : null;
+      const eligibility = evaluateOtpSendEligibility(existingData, nowMs);
+      if (!eligibility.allowed) {
+        return {blocked: true as const, waitSeconds: eligibility.waitSeconds};
+      }
+      previousSnapshotData = snap.exists ? snap.data() ?? null : null;
+      const serverNow = FieldValue.serverTimestamp();
+      tx.set(otpRef, {
+        phone_wa: normalized.waPhone,
+        phone_local: normalized.localPhone,
+        code_hash: codeHash,
+        attempts: 0,
+        max_attempts: OTP_MAX_ATTEMPTS,
+        verified: false,
+        last_sent_at_ms: nowMs,
+        expires_at_ms: nowMs + OTP_TTL_MS,
+        uid: callerUid,
+        created_at: existingData ? (snap.data()?.created_at ?? serverNow) : serverNow,
+        updated_at: serverNow,
+      });
+      return {blocked: false as const};
+    });
+
+    if (sendGate.blocked) {
+      throw new HttpsError(
+        "resource-exhausted",
+        `يرجى الانتظار ${sendGate.waitSeconds} ثانية قبل إعادة إرسال الكود.`,
+      );
+    }
+
+    try {
+      const deliveryChannel = await deliverWhatsAppOtp(normalized.waPhone, otpCode);
+      return {
+        success: true,
+        phoneNumber: normalized.localPhone,
+        waPhoneNumber: normalized.waPhone,
+        cooldownSeconds: Math.floor(OTP_RESEND_COOLDOWN_MS / 1000),
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        deliveryChannel,
+      };
+    } catch (error) {
+      // Restore prior OTP/rate-limit state if Graph API delivery failed before sending.
+      if (previousSnapshotData) {
+        await otpRef.set(previousSnapshotData).catch(() => undefined);
+      } else {
+        await otpRef.delete().catch(() => undefined);
+      }
+      throw error;
+    }
+  },
+);
+
+/**
+ * Verifies a 6-digit WhatsApp OTP code, enforces attempt limit and TTL,
+ * updates `users/{uid}` when authenticated (or stamps pre-registration proof),
+ * and cleans up the OTP document.
+ */
+export const verifyWhatsAppOtp = onCall(
+  SECURE_CALL_OPTS,
+  async (request) => {
+    const normalized = normalizeWhatsAppEgyptianPhone(request.data?.phoneNumber);
+    if (!normalized) {
+      throw new HttpsError(
+        "invalid-argument",
+        "يرجى إدخال رقم موبايل مصري صحيح.",
+      );
+    }
+    const otpCode = normalizeOtpCodeInput(request.data?.code);
+    if (!otpCode) {
+      throw new HttpsError(
+        "invalid-argument",
+        "كود التحقق يجب أن يكون مكوّناً من 6 أرقام.",
+      );
+    }
+
+    const callerUid = request.auth?.uid ?? null;
+    const otpRef = db.collection("otp_verifications").doc(normalized.waPhone);
+
+    const outcome = await db.runTransaction(async (tx) => {
+      const otpSnap = await tx.get(otpRef);
+      const otpData = otpSnap.exists ? (otpSnap.data() as OtpStoredRecord) : null;
+      const nowMs = Date.now();
+      const evaluation = evaluateOtpAttempt(
+        otpData,
+        normalized.waPhone,
+        otpCode,
+        nowMs,
+      );
+
+      if (evaluation.status === "missing") {
+        return {status: "missing" as const};
+      }
+      if (evaluation.status === "expired") {
+        tx.delete(otpRef);
+        return {status: "expired" as const};
+      }
+      if (evaluation.status === "too_many_attempts") {
+        return {status: "too_many_attempts" as const};
+      }
+      if (evaluation.status === "invalid_code") {
+        tx.update(otpRef, {
+          attempts: evaluation.nextAttempts,
+          updated_at: FieldValue.serverTimestamp(),
+        });
+        return {
+          status: "invalid_code" as const,
+          remainingAttempts: evaluation.remainingAttempts,
+        };
+      }
+
+      const serverNow = FieldValue.serverTimestamp();
+      if (callerUid) {
+        const userRef = db.collection("users").doc(callerUid);
+        const lockRef = PHONE_OWNERSHIP_LOCK_REF();
+        const [userSnap, duplicateSnap, lockSnap] = await Promise.all([
+          tx.get(userRef),
+          tx.get(
+            db.collection("users").where("phone_number", "==", normalized.localPhone),
+          ),
+          tx.get(lockRef),
+        ]);
+        if (!userSnap.exists) {
+          return {status: "user_not_found" as const};
+        }
+        const ownedByAnother = duplicateSnap.docs.some(
+          (doc) => doc.id !== callerUid && doc.data()?.is_deleted !== true,
+        );
+        if (ownedByAnother) {
+          return {status: "already_exists" as const};
+        }
+        tx.update(userRef, {
+          phone_number: normalized.localPhone,
+          phone_verified: true,
+          phone_verified_at: serverNow,
+          updated_at: serverNow,
+          updated_by: callerUid,
+        });
+        tx.set(
+          lockRef,
+          {
+            key: "phone_ownership_lock",
+            updated_at: serverNow,
+            updated_by: callerUid,
+            ...(lockSnap.exists ? {} : {created_at: serverNow}),
+          },
+          {merge: true},
+        );
+        tx.delete(otpRef);
+        return {status: "verified_user" as const};
+      }
+
+      // Unauthenticated registration flow: mark OTP verified for atomic consumption
+      // by `registerNewStudent` within the grace window.
+      tx.update(otpRef, {
+        verified: true,
+        verified_at_ms: nowMs,
+        verified_expires_at_ms: nowMs + OTP_VERIFIED_GRACE_MS,
+        updated_at: serverNow,
+      });
+      return {status: "verified_pre_registration" as const};
+    });
+
+    switch (outcome.status) {
+      case "missing":
+        throw new HttpsError(
+          "not-found",
+          "لا يوجد كود تحقق نشط لهذا الرقم. يرجى طلب كود جديد.",
+        );
+      case "expired":
+        throw new HttpsError(
+          "deadline-exceeded",
+          "انتهت صلاحية كود التحقق. يرجى طلب كود جديد.",
+        );
+      case "too_many_attempts":
+        throw new HttpsError(
+          "resource-exhausted",
+          "تم استنفاد عدد المحاولات المسموح به (5 محاولات). يرجى طلب كود جديد.",
+        );
+      case "invalid_code":
+        throw new HttpsError(
+          "invalid-argument",
+          `كود التحقق غير صحيح. تبقّى ${outcome.remainingAttempts} محاولات.`,
+        );
+      case "user_not_found":
+        throw new HttpsError("not-found", "لم يتم العثور على حساب الطالب.");
+      case "already_exists":
+        throw new HttpsError(
+          "already-exists",
+          "رقم الموبايل هذا مسجّل بالفعل في حساب آخر.",
+        );
+      case "verified_user":
+      case "verified_pre_registration":
+        return {
+          success: true,
+          verified: true,
+          phoneNumber: normalized.localPhone,
+          waPhoneNumber: normalized.waPhone,
+        };
+    }
   },
 );
 

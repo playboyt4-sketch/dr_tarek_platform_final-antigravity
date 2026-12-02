@@ -9,6 +9,7 @@ class AuthUser {
   final String approvalStatus;
   final String accountStatus;
   final String? currentDeviceId;
+  final bool phoneVerified;
 
   const AuthUser({
     required this.id,
@@ -21,5 +22,6 @@ class AuthUser {
     required this.approvalStatus,
     required this.accountStatus,
     this.currentDeviceId,
+    this.phoneVerified = false,
   });
 }

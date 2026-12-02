@@ -12,6 +12,7 @@ class AuthUserModel extends AuthUser {
     required super.approvalStatus,
     required super.accountStatus,
     super.currentDeviceId,
+    super.phoneVerified = false,
   });
 
   factory AuthUserModel.fromMap(String id, Map<String, dynamic> map) {
@@ -26,6 +27,7 @@ class AuthUserModel extends AuthUser {
       approvalStatus: map['approval_status'] as String? ?? 'pending',
       accountStatus: map['account_status'] as String? ?? 'active',
       currentDeviceId: map['current_device_id'] as String?,
+      phoneVerified: map['phone_verified'] == true,
     );
   }
 }

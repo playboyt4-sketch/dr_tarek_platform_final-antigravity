@@ -23,6 +23,9 @@ class RegistrationDraft {
   /// Step 3 (Phone Number screen). Egyptian `01…` form, no country code.
   final String phoneNumber;
 
+  /// Phone number verified via WhatsApp Cloud API OTP during registration.
+  final String? verifiedPhoneNumber;
+
   /// Step 4 (Photo screen). Local file path; null when skipped (optional).
   final String? profilePhotoPath;
 
@@ -37,14 +40,22 @@ class RegistrationDraft {
   const RegistrationDraft({
     this.fullName = '',
     this.phoneNumber = '',
+    this.verifiedPhoneNumber,
     this.profilePhotoPath,
     this.grade,
     this.password,
   });
 
+  bool get isPhoneVerified =>
+      verifiedPhoneNumber != null &&
+      verifiedPhoneNumber!.isNotEmpty &&
+      verifiedPhoneNumber == phoneNumber;
+
   RegistrationDraft copyWith({
     String? fullName,
     String? phoneNumber,
+    String? verifiedPhoneNumber,
+    bool clearVerifiedPhone = false,
     String? profilePhotoPath,
     String? grade,
     String? password,
@@ -52,6 +63,9 @@ class RegistrationDraft {
     return RegistrationDraft(
       fullName: fullName ?? this.fullName,
       phoneNumber: phoneNumber ?? this.phoneNumber,
+      verifiedPhoneNumber: clearVerifiedPhone
+          ? null
+          : (verifiedPhoneNumber ?? this.verifiedPhoneNumber),
       profilePhotoPath: profilePhotoPath ?? this.profilePhotoPath,
       grade: grade ?? this.grade,
       password: password ?? this.password,
@@ -81,7 +95,22 @@ class RegistrationFormNotifier extends Notifier<RegistrationDraft> {
   /// checked here — it is a server-side response at final submission
   /// (`registerNewStudent` → `FailureCode.phoneAlreadyExists`).
   void setPhoneNumber(String value) {
-    state = state.copyWith(phoneNumber: normalizeEgyptianPhone(value));
+    final normalized = normalizeEgyptianPhone(value);
+    state = state.copyWith(
+      phoneNumber: normalized,
+      clearVerifiedPhone:
+          state.verifiedPhoneNumber != null &&
+          state.verifiedPhoneNumber != normalized,
+    );
+  }
+
+  /// Marks [value] as verified via WhatsApp OTP during registration.
+  void setPhoneVerified(String value) {
+    final normalized = normalizeEgyptianPhone(value);
+    state = state.copyWith(
+      phoneNumber: normalized,
+      verifiedPhoneNumber: normalized,
+    );
   }
 
   /// Clears the whole draft (used after final submit / flow restart).

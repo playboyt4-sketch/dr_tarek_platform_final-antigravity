@@ -8,6 +8,8 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../authentication/domain/entities/auth_user.dart';
 import '../../../authentication/presentation/providers/auth_provider.dart';
+import '../../../authentication/presentation/providers/session_provider.dart';
+import '../../../authentication/presentation/screens/otp_verification_screen.dart';
 import '../../../membership/presentation/widgets/center_phone_actions.dart';
 import '../../../student_dashboard/domain/entities/dashboard_subject.dart';
 import '../../../student_dashboard/presentation/providers/dashboard_providers.dart';
@@ -64,6 +66,8 @@ class StudentProfileScreen extends ConsumerStatefulWidget {
 class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
   String? _photoUrl;
   late String _fullName;
+  late String _phoneNumber;
+  late bool _phoneVerified;
   bool _isTogglingBiometric = false;
 
   @override
@@ -71,6 +75,8 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
     super.initState();
     _photoUrl = widget.user.profilePhoto;
     _fullName = widget.user.fullName;
+    _phoneNumber = widget.user.phoneNumber;
+    _phoneVerified = widget.user.phoneVerified;
   }
 
   @override
@@ -84,6 +90,12 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
     }
     if (oldWidget.user.profilePhoto != widget.user.profilePhoto) {
       _photoUrl = widget.user.profilePhoto;
+    }
+    if (oldWidget.user.phoneNumber != widget.user.phoneNumber) {
+      _phoneNumber = widget.user.phoneNumber;
+    }
+    if (oldWidget.user.phoneVerified != widget.user.phoneVerified) {
+      _phoneVerified = widget.user.phoneVerified;
     }
   }
 
@@ -261,9 +273,10 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
       context,
       userId: user.id,
       fullName: _fullName,
-      phoneNumber: user.phoneNumber,
+      phoneNumber: _phoneNumber,
       photoUrl: _photoUrl,
       canvas: _gradeBackground(user.grade),
+      phoneVerified: _phoneVerified,
       onPhotoUpdated: (url) {
         if (!mounted) return;
         setState(() => _photoUrl = url);
@@ -272,6 +285,33 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
         if (!mounted) return;
         setState(() => _fullName = name);
       },
+      onPhoneVerified: (verifiedPhone) {
+        if (!mounted) return;
+        setState(() {
+          _phoneNumber = verifiedPhone;
+          _phoneVerified = true;
+        });
+      },
+    );
+  }
+
+  Future<void> _openPhoneVerification() async {
+    final outcome = await showOtpVerificationSheet(
+      context,
+      initialPhoneNumber: _phoneNumber,
+      allowPhoneEdit: _phoneNumber.trim().isEmpty,
+    );
+    if (!mounted || outcome == null || !outcome.verified) return;
+    setState(() {
+      _phoneNumber = outcome.phoneNumber;
+      _phoneVerified = true;
+    });
+    ref.invalidate(authProvider);
+    ref.invalidate(sessionProvider);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('تم توثيق رقم الموبايل عبر واتساب بنجاح ✓'),
+      ),
     );
   }
 
@@ -507,9 +547,12 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
                   _HeaderCard(
                     fullName: _fullName,
                     gradeLabel: _gradeLabel(user.grade),
-                    phone: user.phoneNumber,
+                    phone: _phoneNumber,
+                    phoneVerified: _phoneVerified,
                     photoUrl: _photoUrl,
                     onEdit: _openEditSheet,
+                    onVerifyPhone:
+                        _phoneVerified ? null : _openPhoneVerification,
                   ),
                   SizedBox(height: context.rsV(12)),
                   // Change password (Figma 24,238 345 white pill r28).
@@ -643,15 +686,19 @@ class _HeaderCard extends StatelessWidget {
   final String fullName;
   final String gradeLabel;
   final String phone;
+  final bool phoneVerified;
   final String? photoUrl;
   final VoidCallback onEdit;
+  final VoidCallback? onVerifyPhone;
 
   const _HeaderCard({
     required this.fullName,
     required this.gradeLabel,
     required this.phone,
+    this.phoneVerified = false,
     required this.photoUrl,
     required this.onEdit,
+    this.onVerifyPhone,
   });
 
   @override
@@ -709,6 +756,81 @@ class _HeaderCard extends StatelessWidget {
                       height: 1.43,
                     ),
                   ),
+                  SizedBox(height: context.rsV(4)),
+                  if (phoneVerified)
+                    Container(
+                      key: const Key('profilePhoneVerifiedBadge'),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: context.rs(7),
+                        vertical: context.rsV(2),
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.grade3Canvas.withValues(alpha: 0.9),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.verified_rounded,
+                            color: Colors.white,
+                            size: 12,
+                          ),
+                          SizedBox(width: context.rs(4)),
+                          Flexible(
+                            child: Text(
+                              'رقم موثّق ✓',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: context.rsFont(10.5),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    InkWell(
+                      key: const Key('profileVerifyPhoneBtn'),
+                      onTap: onVerifyPhone,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: context.rs(7),
+                          vertical: context.rsV(2.5),
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.verified_user_outlined,
+                              color: AppColors.grade3Canvas,
+                              size: 12,
+                            ),
+                            SizedBox(width: context.rs(4)),
+                            Flexible(
+                              child: Text(
+                                'توثيق الرقم الآن',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: AppColors.grade3Canvas,
+                                  fontSize: context.rsFont(10.5),
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

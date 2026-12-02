@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../../../core/errors/friendly_error_message.dart';
 import '../../../../core/responsive/responsive.dart';
 import '../../../authentication/presentation/providers/session_provider.dart';
+import '../../../authentication/presentation/screens/otp_verification_screen.dart';
 import '../../domain/repositories/profile_repository.dart';
 import '../providers/profile_providers.dart';
 
@@ -84,6 +85,8 @@ Future<void> showProfileEditSheet(
     required Color canvas,
     required ValueChanged<String> onPhotoUpdated,
     required ValueChanged<String> onNameUpdated,
+    bool phoneVerified = false,
+    ValueChanged<String>? onPhoneVerified,
   }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -109,6 +112,8 @@ Future<void> showProfileEditSheet(
       canvas: canvas,
       onPhotoUpdated: onPhotoUpdated,
       onNameUpdated: onNameUpdated,
+      phoneVerified: phoneVerified,
+      onPhoneVerified: onPhoneVerified,
     ),
   );
 }
@@ -121,6 +126,8 @@ class _ProfileEditSheet extends ConsumerStatefulWidget {
   final Color canvas;
   final ValueChanged<String> onPhotoUpdated;
   final ValueChanged<String> onNameUpdated;
+  final bool phoneVerified;
+  final ValueChanged<String>? onPhoneVerified;
 
   const _ProfileEditSheet({
     required this.userId,
@@ -130,6 +137,8 @@ class _ProfileEditSheet extends ConsumerStatefulWidget {
     required this.canvas,
     required this.onPhotoUpdated,
     required this.onNameUpdated,
+    this.phoneVerified = false,
+    this.onPhoneVerified,
   });
 
   @override
@@ -138,12 +147,16 @@ class _ProfileEditSheet extends ConsumerStatefulWidget {
 
 class _ProfileEditSheetState extends ConsumerState<_ProfileEditSheet> {
   late String _currentName;
+  late String _currentPhone;
+  late bool _isPhoneVerified;
   String? _currentPhotoUrl;
 
   @override
   void initState() {
     super.initState();
     _currentName = widget.fullName;
+    _currentPhone = widget.phoneNumber;
+    _isPhoneVerified = widget.phoneVerified;
     _currentPhotoUrl = widget.photoUrl;
   }
 
@@ -153,9 +166,31 @@ class _ProfileEditSheetState extends ConsumerState<_ProfileEditSheet> {
     if (oldWidget.fullName != widget.fullName) {
       _currentName = widget.fullName;
     }
+    if (oldWidget.phoneNumber != widget.phoneNumber) {
+      _currentPhone = widget.phoneNumber;
+    }
+    if (oldWidget.phoneVerified != widget.phoneVerified) {
+      _isPhoneVerified = widget.phoneVerified;
+    }
     if (oldWidget.photoUrl != widget.photoUrl) {
       _currentPhotoUrl = widget.photoUrl;
     }
+  }
+
+  Future<void> _openPhoneVerificationSheet(BuildContext context) async {
+    final outcome = await showOtpVerificationSheet(
+      context,
+      initialPhoneNumber: _currentPhone,
+      allowPhoneEdit: true,
+      autoSendOnOpen: false,
+    );
+    if (!mounted || outcome == null || !outcome.verified) return;
+    setState(() {
+      _currentPhone = outcome.phoneNumber;
+      _isPhoneVerified = true;
+    });
+    widget.onPhoneVerified?.call(outcome.phoneNumber);
+    ref.invalidate(sessionProvider);
   }
 
   Color get _rowFill => widget.canvas.withValues(alpha: 0.15);
@@ -232,13 +267,58 @@ class _ProfileEditSheetState extends ConsumerState<_ProfileEditSheet> {
                       ),
                     ),
                     SizedBox(height: context.rsV(4)),
-                    // Phone row (Figma y230) — display only.
+                    // Phone row — opens WhatsApp OTP sheet to verify or link a new number.
                     _EditRow(
                       fill: _rowFill,
-                      child: _InfoText(
-                        label: 'Phone',
-                        value: widget.phoneNumber,
-                        textDirection: TextDirection.ltr,
+                      onTap: () => _openPhoneVerificationSheet(context),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: _InfoText(
+                              label: 'Phone',
+                              value: _currentPhone,
+                              textDirection: TextDirection.ltr,
+                            ),
+                          ),
+                          Container(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: context.rs(10),
+                              vertical: context.rsV(4),
+                            ),
+                            decoration: BoxDecoration(
+                              color: _isPhoneVerified
+                                  ? const Color(0x1F15803D)
+                                  : const Color(0x1F1D4ED8),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _isPhoneVerified
+                                      ? Icons.verified_rounded
+                                      : Icons.verified_user_outlined,
+                                  size: 14,
+                                  color: _isPhoneVerified
+                                      ? const Color(0xFF15803D)
+                                      : const Color(0xFF1D4ED8),
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  _isPhoneVerified ? 'موثّق ✓' : 'توثيق / تعديل',
+                                  style: TextStyle(
+                                    color: _isPhoneVerified
+                                        ? const Color(0xFF15803D)
+                                        : const Color(0xFF1D4ED8),
+                                    fontSize: context.rsFont(11.5),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     SizedBox(height: context.rsV(4)),

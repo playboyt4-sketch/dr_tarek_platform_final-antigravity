@@ -11,8 +11,10 @@ import '../../../../core/theme/app_typography.dart';
 import '../../../../core/validators/egyptian_phone.dart';
 import '../../../../core/widgets/glass_back_button.dart';
 import '../../../../core/widgets/primary_button.dart';
+import '../../data/datasources/whatsapp_otp_remote_datasource.dart';
 import '../providers/registration_form_provider.dart';
 import 'new_student_photo_screen.dart';
+import 'otp_verification_screen.dart';
 
 // User-facing strings are plain literals, matching the already-built
 // sibling screens (User Type Selection, Welcome, Name), which do not use a
@@ -159,19 +161,42 @@ class _NewStudentNumberScreenState
     return null;
   }
 
-  void _onNextPressed() {
+  Future<void> _verifyPhoneWithOtp() async {
     if (!_formKey.currentState!.validate()) return;
     final phone = normalizeEgyptianPhone(_phoneController.text);
     ref.read(registrationFormProvider.notifier).setPhoneNumber(phone);
-    // OPEN ITEM (04 Features Preconditions: "the phone number is not
-    // already registered"): server-side uniqueness is enforced at FINAL
-    // submission (`registerNewStudent` → `FailureCode.phoneAlreadyExists`).
-    // No phone-uniqueness repository/use case exists in the codebase yet,
-    // so no availability check is performed here — deliberately no
-    // Firestore/Auth access from this widget (Master Architecture,
-    // Section 5; 07 Flutter Architecture: Presentation never touches
-    // Firebase). A per-step availability check can be wired here once the
-    // Teacher approves the use case.
+    final outcome = await showOtpVerificationSheet(
+      context,
+      initialPhoneNumber: phone,
+    );
+    if (!mounted || outcome == null || !outcome.verified) return;
+    ref
+        .read(registrationFormProvider.notifier)
+        .setPhoneVerified(outcome.phoneNumber);
+    setState(() {});
+  }
+
+  Future<void> _onNextPressed() async {
+    if (!_formKey.currentState!.validate()) return;
+    final phone = normalizeEgyptianPhone(_phoneController.text);
+    final notifier = ref.read(registrationFormProvider.notifier);
+    notifier.setPhoneNumber(phone);
+
+    if (ref.read(requirePhoneOtpDuringRegistrationProvider) &&
+        ref.read(registrationFormProvider).verifiedPhoneNumber != phone) {
+      final outcome = await showOtpVerificationSheet(
+        context,
+        initialPhoneNumber: phone,
+        allowSkip: true,
+      );
+      if (!mounted || outcome == null) return;
+      if (outcome.verified) {
+        notifier.setPhoneVerified(outcome.phoneNumber);
+      } else if (!outcome.skipped) {
+        return;
+      }
+    }
+
     if (!mounted) return;
     final draft = ref.read(registrationFormProvider);
     final fullName = widget.initialFullName ?? draft.fullName;
@@ -209,9 +234,13 @@ class _NewStudentNumberScreenState
             final backButtonY = illustrationY + context.rsV(14);
             final titleY = illustrationY + illustrationHeight + context.rsV(16);
             final fieldY = titleY + context.rsV(48);
+            final verifyRowY = fieldY + context.rsV(92);
             final buttonY = isKeyboardOpen
-                ? fieldY + context.rsV(86)
-                : math.max(fieldY + context.rsV(80), availableHeight - context.rsV(76));
+                ? fieldY + context.rsV(136)
+                : math.max(
+                    fieldY + context.rsV(132),
+                    availableHeight - context.rsV(76),
+                  );
             final totalHeight = isKeyboardOpen
                 ? buttonY + context.rsV(80)
                 : availableHeight;
@@ -446,6 +475,83 @@ class _NewStudentNumberScreenState
                             ),
                             validator: _validatePhoneNumber,
                           ),
+                        ),
+                      ),
+                    ),
+
+                    // --- WhatsApp OTP verification status / quick action ---
+                    Positioned(
+                      left: context.rs(_NumberDesign.fieldX),
+                      top: verifyRowY,
+                      child: SizedBox(
+                        width: context.rs(_NumberDesign.fieldWidth),
+                        child: Builder(
+                          builder: (context) {
+                            final draft = ref.watch(registrationFormProvider);
+                            final current = normalizeEgyptianPhone(
+                              _phoneController.text,
+                            );
+                            final verified =
+                                current.isNotEmpty &&
+                                draft.verifiedPhoneNumber == current;
+                            return Align(
+                              alignment: Alignment.centerRight,
+                              child: verified
+                                  ? Container(
+                                      key: const Key('registrationPhoneVerifiedBadge'),
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: context.rs(12),
+                                        vertical: context.rsV(6),
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.grade3Canvas
+                                            .withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.verified_rounded,
+                                            size: 16,
+                                            color: AppColors.grade3Canvas,
+                                          ),
+                                          SizedBox(width: 6),
+                                          Text(
+                                            'رقم موثّق ✓',
+                                            style: TextStyle(
+                                              color: AppColors.grade3Canvas,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                  : TextButton.icon(
+                                      key: const Key('registrationVerifyPhoneBtn'),
+                                      onPressed: _verifyPhoneWithOtp,
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: AppColors.grade3Canvas,
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: context.rs(10),
+                                          vertical: context.rsV(4),
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.verified_user_outlined,
+                                        size: 16,
+                                      ),
+                                      label: const Text(
+                                        'توثيق الرقم عبر واتساب',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                            );
+                          },
                         ),
                       ),
                     ),
