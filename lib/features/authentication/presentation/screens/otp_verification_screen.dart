@@ -11,6 +11,9 @@ import '../../../../core/validators/egyptian_phone.dart';
 import '../../../../core/widgets/glass_back_button.dart';
 import '../../../../core/widgets/primary_button.dart';
 import '../../data/datasources/whatsapp_otp_remote_datasource.dart';
+import '../widgets/otp_six_digit_field.dart';
+
+export '../widgets/otp_six_digit_field.dart' show extractAsciiOtpDigits;
 
 /// Outcome returned from [OtpVerificationScreen] or [showOtpVerificationSheet].
 class OtpVerificationOutcome {
@@ -23,22 +26,6 @@ class OtpVerificationOutcome {
     required this.phoneNumber,
     this.skipped = false,
   });
-}
-
-/// Converts Eastern Arabic digits (`٠-٩`) to ASCII (`0-9`) and strips non-digits.
-String extractAsciiOtpDigits(String raw) {
-  const eastern = '٠١٢٣٤٥٦٧٨٩';
-  final buffer = StringBuffer();
-  for (final rune in raw.runes) {
-    final ch = String.fromCharCode(rune);
-    final idx = eastern.indexOf(ch);
-    if (idx != -1) {
-      buffer.write(idx);
-    } else if (rune >= 48 && rune <= 57) {
-      buffer.write(ch);
-    }
-  }
-  return buffer.toString();
 }
 
 /// Formats an Egyptian `01...` phone number as `+20 1XX XXX XXXX` for display.
@@ -211,13 +198,11 @@ class _OtpVerificationPanel extends ConsumerStatefulWidget {
 }
 
 class _OtpVerificationPanelState extends ConsumerState<_OtpVerificationPanel> {
-  static const int _otpLength = 6;
   static const int _defaultCooldown = 60;
 
+  final GlobalKey<OtpSixDigitFieldState> _otpFieldKey = GlobalKey();
   late final TextEditingController _phoneController;
-  late final List<TextEditingController> _digitControllers;
-  late final List<FocusNode> _digitFocusNodes;
-  late final List<FocusNode> _keyListenerFocusNodes;
+  String _currentCode = '';
 
   Timer? _cooldownTimer;
   int _secondsRemaining = 0;
@@ -225,7 +210,6 @@ class _OtpVerificationPanelState extends ConsumerState<_OtpVerificationPanel> {
   bool _isVerifying = false;
   bool _codeSent = false;
   bool _isSuccess = false;
-  bool _programmaticDigitUpdate = false;
   String? _statusMessage;
   String? _errorMessage;
 
@@ -235,9 +219,6 @@ class _OtpVerificationPanelState extends ConsumerState<_OtpVerificationPanel> {
     _phoneController = TextEditingController(
       text: normalizeEgyptianPhone(widget.initialPhoneNumber),
     );
-    _digitControllers = List.generate(_otpLength, (_) => TextEditingController());
-    _digitFocusNodes = List.generate(_otpLength, (_) => FocusNode());
-    _keyListenerFocusNodes = List.generate(_otpLength, (_) => FocusNode());
 
     if (widget.autoSendOnOpen &&
         isValidEgyptianPhone(_phoneController.text.trim())) {
@@ -253,20 +234,8 @@ class _OtpVerificationPanelState extends ConsumerState<_OtpVerificationPanel> {
   void dispose() {
     _cooldownTimer?.cancel();
     _phoneController.dispose();
-    for (final c in _digitControllers) {
-      c.dispose();
-    }
-    for (final f in _digitFocusNodes) {
-      f.dispose();
-    }
-    for (final kf in _keyListenerFocusNodes) {
-      kf.dispose();
-    }
     super.dispose();
   }
-
-  String get _currentCode =>
-      _digitControllers.map((c) => c.text.trim()).join();
 
   String get _normalizedPhone => normalizeEgyptianPhone(_phoneController.text);
 
@@ -316,7 +285,7 @@ class _OtpVerificationPanelState extends ConsumerState<_OtpVerificationPanel> {
       _startCooldown(
         result.cooldownSeconds > 0 ? result.cooldownSeconds : _defaultCooldown,
       );
-      _digitFocusNodes.first.requestFocus();
+      _otpFieldKey.currentState?.focusFirst();
     } on WhatsAppOtpException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -333,81 +302,8 @@ class _OtpVerificationPanelState extends ConsumerState<_OtpVerificationPanel> {
   }
 
   void _clearOtpBoxes() {
-    _programmaticDigitUpdate = true;
-    for (final c in _digitControllers) {
-      c.clear();
-    }
-    _programmaticDigitUpdate = false;
-  }
-
-  void _onDigitChanged(int index, String value) {
-    if (_programmaticDigitUpdate || _isSuccess) return;
-    final digits = extractAsciiOtpDigits(value);
-
-    // Handle paste or autofill with 2+ digits.
-    if (digits.length > 1) {
-      _applyPastedDigits(digits, startIndex: digits.length >= _otpLength ? 0 : index);
-      return;
-    }
-
-    if (digits.isEmpty) {
-      if (_digitControllers[index].text.isNotEmpty) {
-        _programmaticDigitUpdate = true;
-        _digitControllers[index].clear();
-        _programmaticDigitUpdate = false;
-      }
-      if (index > 0) {
-        _digitFocusNodes[index - 1].requestFocus();
-      }
-      setState(() => _errorMessage = null);
-      return;
-    }
-
-    final singleDigit = digits[digits.length - 1];
-    if (_digitControllers[index].text != singleDigit) {
-      _programmaticDigitUpdate = true;
-      _digitControllers[index].value = TextEditingValue(
-        text: singleDigit,
-        selection: const TextSelection.collapsed(offset: 1),
-      );
-      _programmaticDigitUpdate = false;
-    }
-
-    if (index < _otpLength - 1) {
-      _digitFocusNodes[index + 1].requestFocus();
-    } else {
-      _digitFocusNodes[index].unfocus();
-    }
-
-    setState(() => _errorMessage = null);
-    if (_currentCode.length == _otpLength) {
-      unawaited(_verifyCode());
-    }
-  }
-
-  void _applyPastedDigits(String digits, {required int startIndex}) {
-    _programmaticDigitUpdate = true;
-    final clampedStart = digits.length >= _otpLength ? 0 : startIndex;
-    int lastFilled = clampedStart;
-    for (var i = 0; i < digits.length && (clampedStart + i) < _otpLength; i++) {
-      final boxIndex = clampedStart + i;
-      _digitControllers[boxIndex].value = TextEditingValue(
-        text: digits[i],
-        selection: const TextSelection.collapsed(offset: 1),
-      );
-      lastFilled = boxIndex;
-    }
-    _programmaticDigitUpdate = false;
-
-    if (lastFilled < _otpLength - 1) {
-      _digitFocusNodes[lastFilled + 1].requestFocus();
-    } else {
-      _digitFocusNodes[lastFilled].unfocus();
-    }
-    setState(() => _errorMessage = null);
-    if (_currentCode.length == _otpLength) {
-      unawaited(_verifyCode());
-    }
+    _currentCode = '';
+    _otpFieldKey.currentState?.clear();
   }
 
   Future<void> _pasteFromClipboard() async {
@@ -420,7 +316,7 @@ class _OtpVerificationPanelState extends ConsumerState<_OtpVerificationPanel> {
       });
       return;
     }
-    _applyPastedDigits(digits, startIndex: 0);
+    _otpFieldKey.currentState?.applyDigits(digits);
   }
 
   Future<void> _verifyCode() async {
@@ -597,85 +493,21 @@ class _OtpVerificationPanelState extends ConsumerState<_OtpVerificationPanel> {
           SizedBox(height: context.rsV(18)),
 
           // 6-box OTP entry row (always LTR left-to-right).
-          Directionality(
-            textDirection: TextDirection.ltr,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final gap = context.rs(8);
-                final boxWidth = ((constraints.maxWidth - gap * (_otpLength - 1)) /
-                        _otpLength)
-                    .clamp(40.0, 52.0);
-                return Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    for (var i = 0; i < _otpLength; i++) ...[
-                      if (i > 0) SizedBox(width: gap),
-                      SizedBox(
-                        width: boxWidth,
-                        height: boxWidth * 1.15,
-                        child: KeyboardListener(
-                          focusNode: _keyListenerFocusNodes[i],
-                          onKeyEvent: (event) {
-                            if (event is KeyDownEvent &&
-                                event.logicalKey ==
-                                    LogicalKeyboardKey.backspace &&
-                                _digitControllers[i].text.isEmpty &&
-                                i > 0) {
-                              _programmaticDigitUpdate = true;
-                              _digitControllers[i - 1].clear();
-                              _programmaticDigitUpdate = false;
-                              _digitFocusNodes[i - 1].requestFocus();
-                            }
-                          },
-                          child: TextField(
-                            key: Key('otpBox_$i'),
-                            controller: _digitControllers[i],
-                            focusNode: _digitFocusNodes[i],
-                            enabled: !_isSuccess && !_isVerifying,
-                            keyboardType: TextInputType.number,
-                            textAlign: TextAlign.center,
-                            autofillHints: i == 0
-                                ? const [AutofillHints.oneTimeCode]
-                                : null,
-                            style: TextStyle(
-                              fontSize: context.rsFont(20),
-                              fontWeight: FontWeight.w800,
-                              color: semantic.textPrimary,
-                            ),
-                            decoration: InputDecoration(
-                              counterText: '',
-                              filled: true,
-                              fillColor: _isSuccess
-                                  ? AppColors.grade3Canvas
-                                      .withValues(alpha: 0.08)
-                                  : AppColors.canvas,
-                              contentPadding: EdgeInsets.zero,
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide(
-                                  color: _errorMessage != null
-                                      ? semantic.error
-                                      : AppColors.inputBorder,
-                                  width: 1.3,
-                                ),
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide(
-                                  color: semantic.inputBorderFocused,
-                                  width: 2,
-                                ),
-                              ),
-                            ),
-                            onChanged: (value) => _onDigitChanged(i, value),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                );
-              },
-            ),
+          OtpSixDigitField(
+            key: _otpFieldKey,
+            enabled: !_isSuccess && !_isVerifying,
+            hasError: _errorMessage != null,
+            isSuccess: _isSuccess,
+            onChanged: (code) {
+              setState(() {
+                _currentCode = code;
+                _errorMessage = null;
+              });
+            },
+            onCompleted: (code) {
+              _currentCode = code;
+              unawaited(_verifyCode());
+            },
           ),
 
           SizedBox(height: context.rsV(8)),

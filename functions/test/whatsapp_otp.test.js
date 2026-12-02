@@ -13,8 +13,10 @@ const {
   evaluateOtpSendEligibility,
   generateOtpCode,
   hashOtpCode,
+  isStudentResetEligibleRole,
   normalizeOtpCodeInput,
   normalizeWhatsAppEgyptianPhone,
+  validateResetPasswordInput,
   verifyOtpHash,
 } = require("../lib/whatsapp_otp.js");
 
@@ -137,5 +139,39 @@ const textPayload = buildWhatsAppTextOtpPayload(waPhone, "482910");
 assert.equal(textPayload.type, "text");
 assert.equal(textPayload.to, waPhone);
 assert.ok(textPayload.text.body.includes("482910"));
+
+// 7. Password reset purpose isolation, password strength, and student-only role guard.
+const resetRecord = {
+  ...validRecord,
+  purpose: "password_reset",
+};
+assert.deepEqual(
+  evaluateOtpAttempt(resetRecord, waPhone, "482910", now, "password_reset"),
+  {status: "valid"},
+);
+// Cross-purpose replay must be blocked:
+assert.deepEqual(
+  evaluateOtpAttempt(resetRecord, waPhone, "482910", now, "phone_verification"),
+  {status: "purpose_mismatch"},
+);
+assert.deepEqual(
+  evaluateOtpAttempt(validRecord, waPhone, "482910", now, "password_reset"),
+  {status: "purpose_mismatch"},
+);
+// In-flight consuming OTP cannot be replayed concurrently:
+assert.deepEqual(
+  evaluateOtpAttempt({...resetRecord, consuming: true}, waPhone, "482910", now, "password_reset"),
+  {status: "missing"},
+);
+
+assert.equal(validateResetPasswordInput("12345"), null);
+assert.equal(validateResetPasswordInput("123456"), "123456");
+assert.equal(validateResetPasswordInput("Abc12345!"), "Abc12345!");
+assert.equal(validateResetPasswordInput(null), null);
+
+assert.equal(isStudentResetEligibleRole("student"), true);
+assert.equal(isStudentResetEligibleRole("new_student"), true);
+assert.equal(isStudentResetEligibleRole("admin"), false);
+assert.equal(isStudentResetEligibleRole("doctor"), false);
 
 console.log("whatsapp_otp.test.js passed");

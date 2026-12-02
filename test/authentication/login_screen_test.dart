@@ -10,12 +10,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:dr_tarek_platform/core/di/auth_providers.dart';
 import 'package:dr_tarek_platform/core/errors/failure.dart';
 import 'package:dr_tarek_platform/core/localization/locale_controller.dart';
+import 'package:dr_tarek_platform/features/authentication/data/datasources/whatsapp_otp_remote_datasource.dart';
 import 'package:dr_tarek_platform/features/authentication/domain/entities/auth_user.dart';
 import 'package:dr_tarek_platform/features/authentication/domain/repositories/auth_repository.dart';
 import 'package:dr_tarek_platform/features/authentication/domain/repositories/password_reset_repository.dart';
 import 'package:dr_tarek_platform/features/authentication/presentation/providers/auth_provider.dart';
 import 'package:dr_tarek_platform/features/authentication/presentation/providers/password_reset_provider.dart';
 import 'package:dr_tarek_platform/features/authentication/presentation/screens/login_screen.dart';
+import 'package:dr_tarek_platform/features/membership/presentation/widgets/center_phone_actions.dart';
 import 'package:dr_tarek_platform/features/device_binding/domain/entities/device_info.dart';
 import 'package:dr_tarek_platform/features/device_binding/domain/repositories/device_binding_repository.dart';
 import 'package:dr_tarek_platform/features/device_binding/presentation/providers/device_binding_provider.dart';
@@ -141,12 +143,63 @@ class _FakePasswordResetRepository implements PasswordResetRepository {
   }
 }
 
+class _FakeWhatsAppOtpService implements WhatsAppOtpService {
+  final List<String> sentResetPhones = <String>[];
+  String? lastResetPhone;
+  String? lastResetOtp;
+  String? lastNewPassword;
+  Future<void> Function(String phone)? onSendReset;
+
+  @override
+  Future<OtpSendResult> sendOtp({required String phoneNumber}) async {
+    return OtpSendResult(phoneNumber: phoneNumber, waPhoneNumber: '2$phoneNumber');
+  }
+
+  @override
+  Future<OtpVerifyResult> verifyOtp({
+    required String phoneNumber,
+    required String code,
+  }) async {
+    return OtpVerifyResult(
+      phoneNumber: phoneNumber,
+      waPhoneNumber: '2$phoneNumber',
+      verified: true,
+    );
+  }
+
+  @override
+  Future<OtpSendResult> sendPasswordResetOtp({
+    required String phoneNumber,
+  }) async {
+    sentResetPhones.add(phoneNumber);
+    if (onSendReset != null) await onSendReset!(phoneNumber);
+    return OtpSendResult(
+      phoneNumber: phoneNumber,
+      waPhoneNumber: '2$phoneNumber',
+      cooldownSeconds: 60,
+      expiresInSeconds: 300,
+    );
+  }
+
+  @override
+  Future<void> resetPasswordWithOtp({
+    required String phoneNumber,
+    required String otp,
+    required String newPassword,
+  }) async {
+    lastResetPhone = phoneNumber;
+    lastResetOtp = otp;
+    lastNewPassword = newPassword;
+  }
+}
+
 Future<void> _pumpLogin(
   WidgetTester tester, {
   required _FakeAuthRepository authRepository,
   required Map<String, dynamic>? claims,
   bool deviceAllowed = true,
   _FakePasswordResetRepository? passwordResetRepository,
+  _FakeWhatsAppOtpService? whatsappOtpService,
   Size size = const Size(393, 852),
 }) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -156,6 +209,7 @@ Future<void> _pumpLogin(
 
   final passwordReset =
       passwordResetRepository ?? _FakePasswordResetRepository();
+  final otpService = whatsappOtpService ?? _FakeWhatsAppOtpService();
 
   await tester.pumpWidget(
     ProviderScope(
@@ -173,6 +227,7 @@ Future<void> _pumpLogin(
           _FakeDeviceBindingRepository(allowed: deviceAllowed),
         ),
         passwordResetRepositoryProvider.overrideWithValue(passwordReset),
+        whatsappOtpServiceProvider.overrideWithValue(otpService),
         initialLocaleProvider.overrideWithValue(const Locale('ar')),
       ],
       child: const MaterialApp(
@@ -437,13 +492,13 @@ void main() {
     });
   });
 
-  group('Forgot password bottom sheet (V1 flow)', () {
+  group('Forgot password bottom sheet (WhatsApp OTP flow)', () {
     Future<void> openSheet(WidgetTester tester) async {
       await tester.tap(find.text('Forget password?'));
       await tester.pumpAndSettle();
     }
 
-    testWidgets('opens Figma sheet with handle and Arabic message', (
+    testWidgets('opens WhatsApp OTP reset sheet with handle, phone input, and secondary support link', (
       tester,
     ) async {
       await _pumpLogin(
@@ -460,15 +515,17 @@ void main() {
       expect(handleSize.width, closeTo(36, 0.5));
       expect(handleSize.height, closeTo(4, 0.5));
 
-      expect(find.textContaining('يمكنك التواصل مع الأدمن'), findsOneWidget);
-      expect(find.text('01098282915'), findsOneWidget);
-      expect(find.byKey(const Key('forgotPasswordSubmit')), findsOneWidget);
+      expect(find.text('استعادة كلمة المرور'), findsOneWidget);
+      expect(find.byKey(const Key('forgotPasswordPhoneField')), findsOneWidget);
+      expect(find.text('إرسال كود التحقق عبر واتساب'), findsOneWidget);
+      expect(find.byKey(const Key('forgotAdminSupportToggle')), findsOneWidget);
 
-      // No OTP/email/SMS flow introduced: the sheet adds no inputs — only
-      // the two Sign In fields exist in the tree.
-      expect(find.byType(TextField), findsNWidgets(2));
-      expect(find.textContaining('OTP'), findsNothing);
-      expect(find.textContaining('SMS'), findsNothing);
+      // Secondary CenterPhoneActions stays collapsed until tapped.
+      expect(find.byType(CenterPhoneActions), findsNothing);
+      await tester.tap(find.byKey(const Key('forgotAdminSupportToggle')));
+      await tester.pumpAndSettle();
+      expect(find.byType(CenterPhoneActions), findsOneWidget);
+      expect(find.text('01098282915'), findsOneWidget);
     });
 
     testWidgets('sheet fits the viewport at 393x852 and 360x640', (
@@ -483,75 +540,88 @@ void main() {
         );
         await openSheet(tester);
         expect(tester.takeException(), isNull);
-        expect(find.text('01098282915'), findsOneWidget);
+        expect(find.text('استعادة كلمة المرور'), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.close_rounded));
+        await tester.pumpAndSettle();
       }
     });
 
-    testWidgets('submit sends the request with the login phone', (
+    testWidgets('full 2-step WhatsApp OTP reset succeeds with pre-filled login phone', (
       tester,
     ) async {
-      final reset = _FakePasswordResetRepository();
+      final otpService = _FakeWhatsAppOtpService();
       await _pumpLogin(
         tester,
         authRepository: _FakeAuthRepository(),
         claims: null,
-        passwordResetRepository: reset,
+        whatsappOtpService: otpService,
       );
 
-      await _enterCredentials(tester, phone: '01012345678');
+      await _enterCredentials(tester, phone: '01006541018');
       await openSheet(tester);
-      await tester.tap(find.byKey(const Key('forgotPasswordSubmit')));
+
+      // Step 1: phone is pre-filled from LoginScreen.
+      final phoneField = tester.widget<TextField>(
+        find.byKey(const Key('forgotPasswordPhoneField')),
+      );
+      expect(phoneField.controller!.text, '01006541018');
+
+      await tester.tap(find.byKey(const Key('forgotPasswordSendOtpBtn')));
       await tester.pumpAndSettle();
 
-      expect(reset.submittedPhones, ['01012345678']);
-      expect(find.text('تم إرسال طلبك بنجاح'), findsOneWidget);
+      expect(otpService.sentResetPhones, ['01006541018']);
+      expect(find.byKey(const Key('forgotOtpBox_0')), findsOneWidget);
+      expect(find.textContaining('(60 ث)'), findsOneWidget);
+
+      // Step 2: enter 6 digits + mismatched confirm first -> blocks submit.
+      await tester.enterText(find.byKey(const Key('forgotOtpBox_0')), '482910');
+      await tester.enterText(
+        find.byKey(const Key('forgotNewPasswordField')),
+        'NewPass123',
+      );
+      await tester.enterText(
+        find.byKey(const Key('forgotConfirmPasswordField')),
+        'Mismatch999',
+      );
+      await tester.ensureVisible(find.byKey(const Key('forgotResetSubmitBtn')));
+      await tester.tap(find.byKey(const Key('forgotResetSubmitBtn')));
+      await tester.pumpAndSettle();
+      expect(find.text('كلمتا المرور غير متطابقتين.'), findsOneWidget);
+      expect(otpService.lastResetOtp, isNull);
+
+      // Fix confirm password and submit cleanly.
+      await tester.enterText(
+        find.byKey(const Key('forgotConfirmPasswordField')),
+        'NewPass123',
+      );
+      await tester.ensureVisible(find.byKey(const Key('forgotResetSubmitBtn')));
+      await tester.tap(find.byKey(const Key('forgotResetSubmitBtn')));
+      await tester.pumpAndSettle();
+
+      expect(otpService.lastResetPhone, '01006541018');
+      expect(otpService.lastResetOtp, '482910');
+      expect(otpService.lastNewPassword, 'NewPass123');
+      expect(
+        find.text('تم تغيير كلمة المرور بنجاح، يمكنك تسجيل الدخول الآن'),
+        findsOneWidget,
+      );
     });
 
-    testWidgets('submit with empty phone sends nothing and guides the user', (
-      tester,
-    ) async {
-      final reset = _FakePasswordResetRepository();
+    testWidgets('empty or invalid phone blocks sending OTP', (tester) async {
+      final otpService = _FakeWhatsAppOtpService();
       await _pumpLogin(
         tester,
         authRepository: _FakeAuthRepository(),
         claims: null,
-        passwordResetRepository: reset,
+        whatsappOtpService: otpService,
       );
 
       await openSheet(tester);
-      await tester.tap(find.byKey(const Key('forgotPasswordSubmit')));
+      await tester.tap(find.byKey(const Key('forgotPasswordSendOtpBtn')));
       await tester.pumpAndSettle();
 
-      expect(reset.submittedPhones, isEmpty);
-      expect(find.text('تم إرسال طلبك بنجاح'), findsNothing);
-      expect(find.byKey(const Key('forgotPasswordSubmit')), findsOneWidget);
-    });
-
-    testWidgets('duplicate reset requests are prevented', (tester) async {
-      final gate = Completer<void>();
-      final reset = _FakePasswordResetRepository()
-        ..onSubmit = (_) => gate.future;
-      await _pumpLogin(
-        tester,
-        authRepository: _FakeAuthRepository(),
-        claims: null,
-        passwordResetRepository: reset,
-      );
-
-      await _enterCredentials(tester, phone: '01012345678');
-      await openSheet(tester);
-      await tester.tap(find.byKey(const Key('forgotPasswordSubmit')));
-      await tester.pump();
-      // Second tap while in flight is ignored (button disabled).
-      await tester.tap(find.byKey(const Key('forgotPasswordSubmit')));
-      await tester.pump();
-      expect(reset.submittedPhones, hasLength(1));
-
-      gate.complete();
-      await tester.pumpAndSettle();
-
-      expect(reset.submittedPhones, hasLength(1));
-      expect(find.text('تم إرسال طلبك بنجاح'), findsOneWidget);
+      expect(otpService.sentResetPhones, isEmpty);
+      expect(find.byKey(const Key('forgotOtpBox_0')), findsNothing);
     });
   });
 

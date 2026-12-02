@@ -6,6 +6,8 @@ export const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 export const OTP_MAX_ATTEMPTS = 5;
 export const OTP_VERIFIED_GRACE_MS = 15 * 60 * 1000;
 
+export type OtpPurpose = "phone_verification" | "password_reset";
+
 export interface NormalizedEgyptianPhone {
   /** International WhatsApp format without '+', e.g. `201012345678`. */
   waPhone: string;
@@ -19,7 +21,9 @@ export interface OtpStoredRecord {
   max_attempts: number;
   last_sent_at_ms: number;
   expires_at_ms: number;
+  purpose?: OtpPurpose;
   verified?: boolean;
+  consuming?: boolean;
 }
 
 export type OtpSendEligibility =
@@ -29,6 +33,7 @@ export type OtpSendEligibility =
 export type OtpVerificationEvaluation =
   | {status: "valid"}
   | {status: "missing"}
+  | {status: "purpose_mismatch"}
   | {status: "expired"}
   | {status: "too_many_attempts"}
   | {status: "invalid_code"; nextAttempts: number; remainingAttempts: number};
@@ -148,11 +153,13 @@ export function evaluateOtpSendEligibility(
 }
 
 /**
- * Evaluates an OTP verification attempt against expiry, attempt limit, and SHA-256 hash.
+ * Evaluates an OTP verification attempt against expiry, purpose isolation,
+ * attempt limit, and SHA-256 hash.
  * @param {OtpStoredRecord | null | undefined} record Stored OTP document.
  * @param {string} waPhone Normalized `201xxxxxxxxx` phone number.
  * @param {string} candidateCode Validated 6-digit code input.
  * @param {number} nowMs Current epoch timestamp in milliseconds.
+ * @param {OtpPurpose | undefined} expectedPurpose Optional required OTP purpose.
  * @return {OtpVerificationEvaluation} Evaluation outcome.
  */
 export function evaluateOtpAttempt(
@@ -160,8 +167,15 @@ export function evaluateOtpAttempt(
   waPhone: string,
   candidateCode: string,
   nowMs: number,
+  expectedPurpose?: OtpPurpose,
 ): OtpVerificationEvaluation {
-  if (!record) return {status: "missing"};
+  if (!record || record.consuming === true) return {status: "missing"};
+  if (expectedPurpose) {
+    const actualPurpose = record.purpose ?? "phone_verification";
+    if (actualPurpose !== expectedPurpose) {
+      return {status: "purpose_mismatch"};
+    }
+  }
   if (!Number.isFinite(record.expires_at_ms) || record.expires_at_ms <= nowMs) {
     return {status: "expired"};
   }
@@ -185,6 +199,28 @@ export function evaluateOtpAttempt(
     nextAttempts,
     remainingAttempts: Math.max(0, maxAttempts - nextAttempts),
   };
+}
+
+/**
+ * Validates the new password supplied for WhatsApp OTP self-service reset.
+ * Enforces minimum 6 characters (Firebase Auth floor) and max 128 characters.
+ * @param {unknown} rawPassword Candidate new password.
+ * @return {string | null} Validated password string or null if invalid.
+ */
+export function validateResetPasswordInput(rawPassword: unknown): string | null {
+  if (typeof rawPassword !== "string") return null;
+  if (rawPassword.length < 6 || rawPassword.length > 128) return null;
+  return rawPassword;
+}
+
+/**
+ * Returns true when an account role is eligible for self-service WhatsApp OTP
+ * password reset (students only; never doctor/admin staff accounts).
+ * @param {unknown} role Stored `users/{uid}.role` value.
+ * @return {boolean} Eligibility decision.
+ */
+export function isStudentResetEligibleRole(role: unknown): boolean {
+  return role === "student" || role === "new_student";
 }
 
 /**

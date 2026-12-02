@@ -49,6 +49,14 @@ abstract interface class WhatsAppOtpService {
     required String phoneNumber,
     required String code,
   });
+
+  Future<OtpSendResult> sendPasswordResetOtp({required String phoneNumber});
+
+  Future<void> resetPasswordWithOtp({
+    required String phoneNumber,
+    required String otp,
+    required String newPassword,
+  });
 }
 
 /// Production implementation calling Firebase Cloud Functions
@@ -60,8 +68,28 @@ class WhatsAppOtpRemoteDataSource implements WhatsAppOtpService {
 
   @override
   Future<OtpSendResult> sendOtp({required String phoneNumber}) async {
+    return _callSendOtp(
+      functionName: 'sendWhatsAppOtp',
+      phoneNumber: phoneNumber,
+    );
+  }
+
+  @override
+  Future<OtpSendResult> sendPasswordResetOtp({
+    required String phoneNumber,
+  }) async {
+    return _callSendOtp(
+      functionName: 'sendPasswordResetWhatsAppOtp',
+      phoneNumber: phoneNumber,
+    );
+  }
+
+  Future<OtpSendResult> _callSendOtp({
+    required String functionName,
+    required String phoneNumber,
+  }) async {
     try {
-      final callable = functions.httpsCallable('sendWhatsAppOtp');
+      final callable = functions.httpsCallable(functionName);
       final response = await callable.call<Map<String, dynamic>>({
         'phoneNumber': phoneNumber.trim(),
       });
@@ -83,6 +111,34 @@ class WhatsAppOtpRemoteDataSource implements WhatsAppOtpService {
     } catch (_) {
       throw const WhatsAppOtpException(
         'حدث خطأ في الاتصال بالشبكة أثناء إرسال الكود عبر واتساب.',
+      );
+    }
+  }
+
+  @override
+  Future<void> resetPasswordWithOtp({
+    required String phoneNumber,
+    required String otp,
+    required String newPassword,
+  }) async {
+    try {
+      final callable = functions.httpsCallable('resetPasswordWithWhatsAppOtp');
+      await callable.call<Map<String, dynamic>>({
+        'phoneNumber': phoneNumber.trim(),
+        'otp': otp.trim(),
+        'newPassword': newPassword,
+      });
+    } on FirebaseFunctionsException catch (e) {
+      throw WhatsAppOtpException(
+        _mapFunctionsError(
+          e,
+          fallback: 'تعذّر تغيير كلمة المرور حالياً. تأكد من الكود وأعد المحاولة.',
+        ),
+        code: e.code,
+      );
+    } catch (_) {
+      throw const WhatsAppOtpException(
+        'حدث خطأ في الاتصال بالشبكة أثناء تغيير كلمة المرور.',
       );
     }
   }

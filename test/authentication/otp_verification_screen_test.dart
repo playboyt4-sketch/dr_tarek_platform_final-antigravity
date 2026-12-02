@@ -58,6 +58,20 @@ class _FakeWhatsAppOtpService implements WhatsAppOtpService {
       verified: true,
     );
   }
+
+  @override
+  Future<OtpSendResult> sendPasswordResetOtp({required String phoneNumber}) async {
+    return sendOtp(phoneNumber: phoneNumber);
+  }
+
+  @override
+  Future<void> resetPasswordWithOtp({
+    required String phoneNumber,
+    required String otp,
+    required String newPassword,
+  }) async {
+    await verifyOtp(phoneNumber: phoneNumber, code: otp);
+  }
 }
 
 class _FakeDashboardRepository implements DashboardRepository {
