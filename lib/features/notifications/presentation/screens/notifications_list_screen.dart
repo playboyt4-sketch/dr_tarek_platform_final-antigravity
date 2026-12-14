@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
@@ -18,19 +19,25 @@ import '../providers/notifications_providers.dart';
 //             top radius 24 (square bottom — it docks into the home tab)
 //   handle    36x4 #E5E7EB r9999, centered, 12 from top
 //   list      padding h14 v16, gap 8
-//   card      min-height 64, padding 14, glass white 4% r23 + soft shadows;
-//             thumb 38, Title 15 w590 white / Message 15 w400 white,
-//             time 15 #4C4C4C top-end (e.g. "9:41 AM")
-// Behavior is unchanged: live stream, tap marks read, unread cards render
-// a touch brighter. Arabic copy renders RTL inside the LTR card row.
+//   card      min-height 64, padding 14, r23 + soft shadows;
+//             unread cards stand out clearly (stronger glass fill, bright border,
+//             unread dot + "جديد" pill, bold title, active bell icon);
+//             read cards are subdued (dimmed text/fill, hairline border,
+//             read check indicator).
 // ---------------------------------------------------------------------------
 abstract final class _NotificationDesign {
   static const panelFill = Color(0x4CFFFCF7);
   static const panelBorder = Color(0x59FFFFFF); // 35% white
   static const handleColor = Color(0xFFE5E7EB);
-  static const cardFill = Color(0x0AFFFFFF); // 4% white
-  static const cardUnreadFill = Color(0x12FFFFFF); // 7% white
-  static const timeColor = Color(0xFF4C4C4C);
+  static const cardReadFill = Color(0x0AFFFFFF); // 4% white (dimmed/opened)
+  static const cardReadBorder = Color(0x1AFFFFFF); // 10% white
+  static const cardUnreadFill = Color(0x47FFFFFF); // 28% white (highlighted)
+  static const cardUnreadBorder = Color(0xBFFFFFFF); // 75% white
+  static const unreadBadgeBg = Color(0xFFFFFFFF);
+  static const unreadBadgeFg = Color(0xFF111827);
+  static const unreadDot = Color(0xFF22C55E);
+  static const timeUnreadColor = Color(0xFF1F2937);
+  static const timeReadColor = Color(0xFF6B7280);
 }
 
 /// In-app notifications list backed by the notifications repository.
@@ -55,6 +62,8 @@ class NotificationsScreen extends ConsumerStatefulWidget {
 }
 
 class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
+  final Set<String> _optimisticReadIds = <String>{};
+
   @override
   void initState() {
     super.initState();
@@ -64,6 +73,43 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
           .read(notificationsRepositoryProvider)
           .resetUnreadBadgeCount(userId: widget.studentId);
     });
+  }
+
+  Future<void> _markOneAsRead(AppNotification item) async {
+    if (item.isRead || _optimisticReadIds.contains(item.id)) return;
+    setState(() => _optimisticReadIds.add(item.id));
+    try {
+      await ref
+          .read(notificationsRepositoryProvider)
+          .markAsRead(notificationId: item.id);
+    } catch (error) {
+      if (kDebugMode) debugPrint('markAsRead failed: $error');
+      if (mounted) {
+        setState(() => _optimisticReadIds.remove(item.id));
+      }
+    }
+  }
+
+  Future<void> _markAllAsRead(
+    String studentId,
+    List<AppNotification> notifications,
+  ) async {
+    final unreadIds = notifications
+        .where((n) => !n.isRead && !_optimisticReadIds.contains(n.id))
+        .map((n) => n.id)
+        .toList();
+    if (unreadIds.isEmpty) return;
+    setState(() => _optimisticReadIds.addAll(unreadIds));
+    try {
+      await ref
+          .read(notificationsRepositoryProvider)
+          .markAllAsRead(userId: studentId);
+    } catch (error) {
+      if (kDebugMode) debugPrint('markAllAsRead failed: $error');
+      if (mounted) {
+        setState(() => _optimisticReadIds.removeAll(unreadIds));
+      }
+    }
   }
 
   @override
@@ -84,6 +130,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
           },
           data: (notifications) {
             if (notifications.isEmpty) return const _EmptyState();
+            final unreadCount = notifications
+                .where((n) => !n.isRead && !_optimisticReadIds.contains(n.id))
+                .length;
             return Column(
               children: [
                 // Drag handle (Figma 36x4, 12 from panel top).
@@ -96,6 +145,73 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                     borderRadius: BorderRadius.circular(context.rs(9999)),
                   ),
                 ),
+                if (unreadCount > 0)
+                  Padding(
+                    padding: EdgeInsets.only(
+                      left: context.rs(16),
+                      right: context.rs(16),
+                      top: context.rsV(10),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: context.rs(10),
+                            vertical: context.rsV(4),
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(
+                              context.rs(999),
+                            ),
+                          ),
+                          child: Text(
+                            'غير مقروء ($unreadCount)',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: context.rsFont(12),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          key: const ValueKey('mark_all_notifications_read'),
+                          onPressed: () => unawaited(
+                            _markAllAsRead(studentId, notifications),
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: _NotificationDesign.unreadBadgeFg,
+                            backgroundColor: Colors.white.withValues(
+                              alpha: 0.90,
+                            ),
+                            padding: EdgeInsets.symmetric(
+                              horizontal: context.rs(12),
+                              vertical: context.rsV(4),
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(
+                                context.rs(999),
+                              ),
+                            ),
+                          ),
+                          icon: Icon(
+                            Icons.done_all_rounded,
+                            size: context.rs(15),
+                          ),
+                          label: Text(
+                            'تحديد الكل كمقروء',
+                            style: TextStyle(
+                              fontSize: context.rsFont(12),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 // Cards (Figma padding h14, top 16; bottom clears the
                 // floating pill: 60 pill + 24 margin + 16 breathing room).
                 Expanded(
@@ -104,24 +220,25 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                     padding: EdgeInsets.only(
                       left: context.rs(14),
                       right: context.rs(14),
-                      top: context.rsV(16),
+                      top: context.rsV(unreadCount > 0 ? 10 : 16),
                       bottom: context.rsV(100),
                     ),
                     itemCount: notifications.length,
                     separatorBuilder: (_, _) =>
                         SizedBox(height: context.rsV(8)),
-                    itemBuilder: (_, index) => _NotificationCard(
-                      notification: notifications[index],
-                      onTap: () {
-                        final item = notifications[index];
-                        if (!item.isRead) {
-                          ref
-                              .read(notificationsRepositoryProvider)
-                              .markAsRead(notificationId: item.id);
-                        }
-                        _openDetails(context, item);
-                      },
-                    ),
+                    itemBuilder: (_, index) {
+                      final item = notifications[index];
+                      final effectiveIsRead =
+                          item.isRead || _optimisticReadIds.contains(item.id);
+                      return _NotificationCard(
+                        notification: item,
+                        isRead: effectiveIsRead,
+                        onTap: () {
+                          unawaited(_markOneAsRead(item));
+                          _openDetails(context, item);
+                        },
+                      );
+                    },
                   ),
                 ),
               ],
@@ -164,39 +281,56 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   }
 }
 
-/// One glass card (Figma min-height 64, padding 14, white 4% r23).
-/// LTR row per Figma: 38 thumb, title/message column, time top-end.
+/// One glass card (Figma min-height 64, padding 14, r23).
+/// LTR row per Figma: 38 thumb, title/message column, time + status top-end.
 class _NotificationCard extends StatelessWidget {
   final AppNotification notification;
+  final bool isRead;
   final VoidCallback onTap;
 
   const _NotificationCard({
     required this.notification,
+    required this.isRead,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final bool unread = !isRead;
+    final titleColor = unread
+        ? Colors.white
+        : Colors.white.withValues(alpha: 0.65);
+    final bodyColor = unread
+        ? Colors.white.withValues(alpha: 0.95)
+        : Colors.white.withValues(alpha: 0.50);
+
     return Directionality(
       textDirection: TextDirection.ltr,
       child: Material(
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(context.rs(23)),
         child: InkWell(
+          key: ValueKey('notification_card_${notification.id}'),
           borderRadius: BorderRadius.circular(context.rs(23)),
           onTap: onTap,
           child: Ink(
             padding: EdgeInsets.all(context.rs(14)),
             decoration: BoxDecoration(
-              color: notification.isRead
-                  ? _NotificationDesign.cardFill
-                  : _NotificationDesign.cardUnreadFill,
+              color: unread
+                  ? _NotificationDesign.cardUnreadFill
+                  : _NotificationDesign.cardReadFill,
               borderRadius: BorderRadius.circular(context.rs(23)),
-              boxShadow: const [
+              border: Border.all(
+                color: unread
+                    ? _NotificationDesign.cardUnreadBorder
+                    : _NotificationDesign.cardReadBorder,
+                width: unread ? 1.5 : 1.0,
+              ),
+              boxShadow: [
                 BoxShadow(
-                  color: Color(0x05000000),
-                  blurRadius: 15,
-                  offset: Offset(0, 8),
+                  color: Color(unread ? 0x1A000000 : 0x05000000),
+                  blurRadius: unread ? 18 : 15,
+                  offset: const Offset(0, 8),
                 ),
               ],
             ),
@@ -207,7 +341,7 @@ class _NotificationCard extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _Thumb(notification: notification),
+                  _Thumb(notification: notification, unread: unread),
                   SizedBox(width: context.rs(10)),
                   Expanded(
                     child: Column(
@@ -220,9 +354,11 @@ class _NotificationCard extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: Colors.white,
+                            color: titleColor,
                             fontSize: context.rsFont(15),
-                            fontWeight: FontWeight.w600,
+                            fontWeight: unread
+                                ? FontWeight.w700
+                                : FontWeight.w500,
                             height: 1.13,
                           ),
                         ),
@@ -233,7 +369,7 @@ class _NotificationCard extends StatelessWidget {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: Colors.white,
+                            color: bodyColor,
                             fontSize: context.rsFont(15),
                             fontWeight: FontWeight.w400,
                             height: 1.20,
@@ -243,15 +379,70 @@ class _NotificationCard extends StatelessWidget {
                     ),
                   ),
                   SizedBox(width: context.rs(10)),
-                  Text(
-                    _formatTime(notification.createdAt),
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                      color: _NotificationDesign.timeColor,
-                      fontSize: context.rsFont(15),
-                      fontWeight: FontWeight.w400,
-                      height: 1.13,
-                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    mainAxisAlignment: MainAxisAlignment.start,
+                    children: [
+                      Text(
+                        _formatTime(notification.createdAt),
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          color: unread
+                              ? _NotificationDesign.timeUnreadColor
+                              : _NotificationDesign.timeReadColor,
+                          fontSize: context.rsFont(13),
+                          fontWeight: unread
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          height: 1.13,
+                        ),
+                      ),
+                      SizedBox(height: context.rsV(5)),
+                      if (unread)
+                        Container(
+                          key: ValueKey('notification_unread_badge_${notification.id}'),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: context.rs(8),
+                            vertical: context.rsV(2),
+                          ),
+                          decoration: BoxDecoration(
+                            color: _NotificationDesign.unreadBadgeBg,
+                            borderRadius: BorderRadius.circular(
+                              context.rs(999),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: context.rs(6),
+                                height: context.rs(6),
+                                decoration: const BoxDecoration(
+                                  color: _NotificationDesign.unreadDot,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              SizedBox(width: context.rs(4)),
+                              Text(
+                                'جديد',
+                                style: TextStyle(
+                                  color: _NotificationDesign.unreadBadgeFg,
+                                  fontSize: context.rsFont(10.5),
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.1,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        Icon(
+                          Icons.done_all_rounded,
+                          key: ValueKey('notification_read_icon_${notification.id}'),
+                          size: context.rs(15),
+                          color: _NotificationDesign.timeReadColor,
+                        ),
+                    ],
                   ),
                 ],
               ),
@@ -271,10 +462,12 @@ class _NotificationCard extends StatelessWidget {
 }
 
 /// 38 thumb: media image when present, bell glyph on glass otherwise.
+/// Unread cards also show a green status dot at the corner of the icon.
 class _Thumb extends StatelessWidget {
   final AppNotification notification;
+  final bool unread;
 
-  const _Thumb({required this.notification});
+  const _Thumb({required this.notification, required this.unread});
 
   @override
   Widget build(BuildContext context) {
@@ -285,38 +478,62 @@ class _Thumb extends StatelessWidget {
         notification.mediaType != 'none' &&
         url != null &&
         url.trim().isNotEmpty;
-    return Container(
-      width: side,
-      height: side,
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.10),
-        borderRadius: radius,
-      ),
-      clipBehavior: Clip.antiAlias,
-      alignment: Alignment.center,
-      child: hasImage
-          ? Image.network(
-              url,
-              width: side,
-              height: side,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) =>
-                  const _BellGlyph(),
-            )
-          : const _BellGlyph(),
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          width: side,
+          height: side,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: unread ? 0.24 : 0.06),
+            borderRadius: radius,
+          ),
+          clipBehavior: Clip.antiAlias,
+          alignment: Alignment.center,
+          child: hasImage
+              ? Image.network(
+                  url,
+                  width: side,
+                  height: side,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) =>
+                      _BellGlyph(unread: unread),
+                )
+              : _BellGlyph(unread: unread),
+        ),
+        if (unread)
+          Positioned(
+            top: -context.rs(2),
+            right: -context.rs(2),
+            child: Container(
+              key: ValueKey('notification_unread_dot_${notification.id}'),
+              width: context.rs(10),
+              height: context.rs(10),
+              decoration: BoxDecoration(
+                color: _NotificationDesign.unreadDot,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 1.5),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
 
 class _BellGlyph extends StatelessWidget {
-  const _BellGlyph();
+  final bool unread;
+
+  const _BellGlyph({required this.unread});
 
   @override
   Widget build(BuildContext context) {
     return Icon(
-      Icons.notifications_none_rounded,
+      unread
+          ? Icons.notifications_active_rounded
+          : Icons.notifications_none_rounded,
       size: context.rs(20),
-      color: Colors.white.withValues(alpha: 0.85),
+      color: Colors.white.withValues(alpha: unread ? 1.0 : 0.45),
     );
   }
 }
