@@ -100,7 +100,8 @@ service cloud.firestore {
     function isApprovedContent(data) {
       return isStudent()
         && data.get('is_deleted', false) != true
-        && data.get('status', 'none') == 'published';
+        && data.get('status', 'none') == 'published'
+        && data.get('is_visible', true) != false;
     }
 
     function hasSubjectAccess(userId, subjectId) {

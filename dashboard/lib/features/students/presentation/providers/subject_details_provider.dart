@@ -118,17 +118,26 @@ class SubjectLecture {
   /// `autoPublishDueLectures` scheduler once this passes).
   final DateTime? publishDate;
 
+  /// Explicit per-lecture visibility flag (`is_visible` in Firestore).
+  /// Defaults to `true` when absent so legacy published lectures stay visible;
+  /// setting `false` hides the lecture from the student app while keeping its
+  /// Dashboard status (`published`) intact.
+  final bool isVisible;
+
   const SubjectLecture({
     required this.id,
     required this.title,
     required this.displayOrder,
     required this.status,
     this.publishDate,
+    this.isVisible = true,
   });
 
-  /// True when visible to students in the mobile app (the student query
-  /// requires `status == 'published'`).
+  /// True when the lecture's workflow status is `published`.
   bool get isPublished => status == 'published';
+
+  /// True when the lecture is both published and toggled visible to students.
+  bool get isStudentVisible => isPublished && isVisible;
 
   factory SubjectLecture.fromDoc(
     QueryDocumentSnapshot<Map<String, dynamic>> doc,
@@ -142,6 +151,7 @@ class SubjectLecture {
       displayOrder: (data['display_order'] as num?)?.toInt() ?? 0,
       status: (data['status'] as String?) ?? 'draft',
       publishDate: rawDate is Timestamp ? rawDate.toDate() : null,
+      isVisible: data['is_visible'] != false,
     );
   }
 }
@@ -674,6 +684,61 @@ class SubjectDetailsController {
     );
   }
 
+  /// Toggles student-app visibility for a single lecture (`is_visible`).
+  /// Hiding (`visible == false`) keeps `status` unchanged (e.g. `published`)
+  /// so it remains on the Dashboard while hidden from students. Turning a
+  /// draft/scheduled lecture ON also publishes it and enables its resources.
+  Future<void> setLectureVisible(
+    SubjectLecture lecture,
+    bool visible, {
+    String? actorId,
+  }) async {
+    final String resolvedActor = resolveActorId(actorId);
+    final DocumentReference<Map<String, dynamic>> lectureRef =
+        _db.collection('lectures').doc(lecture.id);
+    if (!visible) {
+      await lectureRef.update(<String, Object?>{
+        'is_visible': false,
+        'updated_at': FieldValue.serverTimestamp(),
+        'updated_by': resolvedActor,
+      });
+      return;
+    }
+
+    if (lecture.isPublished) {
+      await lectureRef.update(<String, Object?>{
+        'is_visible': true,
+        'updated_at': FieldValue.serverTimestamp(),
+        'updated_by': resolvedActor,
+      });
+      return;
+    }
+
+    final WriteBatch batch = _db.batch();
+    batch.update(lectureRef, <String, Object?>{
+      'is_visible': true,
+      'status': 'published',
+      'publish_date': FieldValue.serverTimestamp(),
+      'updated_at': FieldValue.serverTimestamp(),
+      'updated_by': resolvedActor,
+    });
+    final QuerySnapshot<Map<String, dynamic>> resourcesSnap = await _db
+        .collection('lecture_resources')
+        .where('lecture_id', isEqualTo: lecture.id)
+        .get();
+    for (final QueryDocumentSnapshot<Map<String, dynamic>> rdoc
+        in resourcesSnap.docs) {
+      if (rdoc.data()['is_deleted'] == true) continue;
+      batch.update(rdoc.reference, <String, Object?>{
+        'is_visible': true,
+        'visibility': true,
+        'updated_at': FieldValue.serverTimestamp(),
+        'updated_by': resolvedActor,
+      });
+    }
+    await batch.commit();
+  }
+
   Future<void> renameSubject(String subjectId, String title) {
     return updateSubject(subjectId, title: title);
   }
@@ -830,6 +895,7 @@ class SubjectDetailsController {
       'publish_date':
           publishDateTime != null ? Timestamp.fromDate(publishDateTime) : (publishNow ? FieldValue.serverTimestamp() : null),
       'status': publishNow ? 'published' : 'draft',
+      'is_visible': true,
       'is_deleted': false,
       'public_free_enabled': guestEnabled,
       'public_free_preview_minutes': guestEnabled ? previewMinutes : null,

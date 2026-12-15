@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -188,5 +189,104 @@ void main() {
       expect(stats.students, 3);
       expect(stats.pendingApplications, 1);
     });
+
+    test(
+      'gradeStudentsProvider resolves lastSignIn from devices and analytics '
+      'when users document lacks last_login',
+      () async {
+        final FakeFirebaseFirestore fake = await seed();
+        final QuerySnapshot<Map<String, dynamic>> liveSnap = await fake
+            .collection('users')
+            .where('full_name', isEqualTo: 'Live Approved')
+            .get();
+        final String liveId = liveSnap.docs.single.id;
+        final DateTime deviceLogin = DateTime(2026, 12, 13, 10, 30);
+        final DateTime newerEvent = DateTime(2026, 12, 14, 15, 45);
+        await fake.collection('devices').add(<String, dynamic>{
+          'user_id': liveId,
+          'is_deleted': false,
+          'last_login': Timestamp.fromDate(deviceLogin),
+        });
+        await fake.collection('analytics_events').add(<String, dynamic>{
+          'user_id': liveId,
+          'event_name': 'Login',
+          'created_at': Timestamp.fromDate(newerEvent),
+        });
+
+        final ProviderContainer container = ProviderContainer(
+          overrides: [firebaseFirestoreProvider.overrideWithValue(fake)],
+        );
+        addTearDown(container.dispose);
+
+        final GradeStudentsData data =
+            await container.read(gradeStudentsProvider('grade_one').future);
+        expect(data.students.single.lastSignIn, '14/12/2026');
+      },
+    );
+
+    test(
+      'homeAnalyticsProvider aggregates distinct active students today and '
+      'over the last 7 days',
+      () async {
+        final FakeFirebaseFirestore fake = await seed();
+        final QuerySnapshot<Map<String, dynamic>> usersSnap =
+            await fake.collection('users').get();
+        String idFor(String fullName) => usersSnap.docs
+            .firstWhere((d) => d.data()['full_name'] == fullName)
+            .id;
+        final String liveId = idFor('Live Approved');
+        final String otherGradeId = idFor('Other Grade');
+        final String deletedId = idFor('Deleted Approved');
+
+        final DateTime now = DateTime.now();
+        final DateTime todayMidnight =
+            DateTime(now.year, now.month, now.day, 12, 0);
+        final DateTime twoDaysAgo = todayMidnight.subtract(
+          const Duration(days: 2),
+        );
+
+        // Two distinct approved students active today (with duplicate hits
+        // on the same student that must deduplicate to 2).
+        await fake.collection('analytics_events').add(<String, dynamic>{
+          'user_id': liveId,
+          'event_name': 'Open Video',
+          'created_at': Timestamp.fromDate(todayMidnight),
+        });
+        await fake.collection('devices').add(<String, dynamic>{
+          'user_id': liveId,
+          'is_deleted': false,
+          'last_login': Timestamp.fromDate(todayMidnight),
+        });
+        await fake.collection('lecture_progress').add(<String, dynamic>{
+          'student_id': otherGradeId,
+          'updated_at': Timestamp.fromDate(todayMidnight),
+        });
+        // Non-student/deleted account must not count.
+        await fake.collection('analytics_events').add(<String, dynamic>{
+          'user_id': deletedId,
+          'event_name': 'Login',
+          'created_at': Timestamp.fromDate(todayMidnight),
+        });
+        await fake.collection('analytics_events').add(<String, dynamic>{
+          'user_id': liveId,
+          'event_name': 'Login',
+          'created_at': Timestamp.fromDate(twoDaysAgo),
+        });
+
+        final ProviderContainer container = ProviderContainer(
+          overrides: [firebaseFirestoreProvider.overrideWithValue(fake)],
+        );
+        addTearDown(container.dispose);
+
+        final HomeAnalytics analytics =
+            await container.read(homeAnalyticsProvider.future);
+
+        expect(analytics.activeToday, 2);
+        expect(analytics.weeklyActivity, hasLength(7));
+        expect(analytics.weeklyActivity.last, 2);
+        expect(analytics.weeklyActivity[4], 1);
+        expect(analytics.weekLabels, hasLength(7));
+      },
+    );
   });
 }

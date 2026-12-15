@@ -157,19 +157,31 @@ class GradeStudent {
     return data['approval_status'] == 'approved';
   }
 
-  static String _formatLastSignIn(Map<String, dynamic> data) {
-    final Object? raw = data['last_sign_in'] ??
-        data['last_login'] ??
-        data['last_seen'];
-    DateTime? date;
-    if (raw is Timestamp) {
-      date = raw.toDate();
-    } else if (raw is String && raw.isNotEmpty) {
-      date = DateTime.tryParse(raw);
+  static DateTime? parseTimestamp(Object? raw) {
+    if (raw is Timestamp) return raw.toDate().toLocal();
+    if (raw is DateTime) return raw.toLocal();
+    if (raw is String && raw.isNotEmpty) {
+      return DateTime.tryParse(raw)?.toLocal();
     }
+    if (raw is int && raw > 0) {
+      return DateTime.fromMillisecondsSinceEpoch(raw).toLocal();
+    }
+    return null;
+  }
+
+  static DateTime? extractLastSignInDate(Map<String, dynamic> data) {
+    return parseTimestamp(
+      data['last_sign_in'] ?? data['last_login'] ?? data['last_seen'],
+    );
+  }
+
+  static String formatLastSignInDate(DateTime? date) {
     if (date == null) return '—';
     return '${date.day}/${date.month}/${date.year}';
   }
+
+  static String _formatLastSignIn(Map<String, dynamic> data) =>
+      formatLastSignInDate(extractLastSignInDate(data));
 }
 
 /// One plan-breakdown line (Frame 39).
@@ -237,6 +249,7 @@ Future<GradeStudentsData> _fetchLive(Ref ref, String gradeKey) async {
   );
 
   final List<GradeStudent> students = <GradeStudent>[];
+  final Map<String, DateTime> userSignIns = <String, DateTime>{};
   for (final doc in approvedSnap.docs) {
     final Map<String, dynamic> data = doc.data();
     // Soft-deleted / disabled accounts stay in Firestore for audit, but they
@@ -244,6 +257,8 @@ Future<GradeStudentsData> _fetchLive(Ref ref, String gradeKey) async {
     if (!isLiveStudent(data)) continue;
     if (data['approval_status'] != 'approved') continue;
     if (normalizeGradeKey(data['grade']) != gradeKey) continue;
+    final DateTime? directSignIn = GradeStudent.extractLastSignInDate(data);
+    if (directSignIn != null) userSignIns[doc.id] = directSignIn;
     students.add(GradeStudent.fromDoc(doc));
   }
 
@@ -254,14 +269,15 @@ Future<GradeStudentsData> _fetchLive(Ref ref, String gradeKey) async {
     if (normalizeGradeKey(data['grade']) == gradeKey) pending++;
   }
 
-  // Honest plan data, read live — never denormalized onto `users` (a
-  // stored copy is exactly the drift class that produced the flat "FREE"
-  // column this replaces). Cost per list load: 1 `users` query above +
-  // ceil(n/10) single-field `whereIn` subscription queries + 1 `plans`
-  // query; status/is_deleted are filtered client-side so no composite
-  // index is required (same discipline as the profile providers).
+  final List<String> studentIds = <String>[for (final s in students) s.id];
+  final List<Object> resolved = await Future.wait<Object>(<Future<Object>>[
+    _fetchPlanSummaries(db, studentIds),
+    _fetchLatestSignIns(db, studentIds),
+  ]);
   final Map<String, StudentPlanSummary> summaries =
-      await _fetchPlanSummaries(db, <String>[for (final s in students) s.id]);
+      resolved[0] as Map<String, StudentPlanSummary>;
+  final Map<String, DateTime> activitySignIns =
+      resolved[1] as Map<String, DateTime>;
   final List<GradeStudent> withPlans = <GradeStudent>[
     for (final GradeStudent s in students)
       GradeStudent(
@@ -270,7 +286,11 @@ Future<GradeStudentsData> _fetchLive(Ref ref, String gradeKey) async {
         isCenter: s.isCenter,
         planSummary: summaries[s.id] ?? StudentPlanSummary.empty,
         isActive: s.isActive,
-        lastSignIn: s.lastSignIn,
+        lastSignIn: _resolveLatestSignInLabel(
+          userSignIns[s.id],
+          activitySignIns[s.id],
+          fallback: s.lastSignIn,
+        ),
         phone: s.phone,
         photoUrl: s.photoUrl,
       ),
@@ -283,6 +303,99 @@ Future<GradeStudentsData> _fetchLive(Ref ref, String gradeKey) async {
     breakdown: buildPlanBreakdown(withPlans),
     isFallback: false,
   );
+}
+
+String _resolveLatestSignInLabel(
+  DateTime? userSignIn,
+  DateTime? activitySignIn, {
+  required String fallback,
+}) {
+  DateTime? best = userSignIn;
+  if (activitySignIn != null &&
+      (best == null || activitySignIn.isAfter(best))) {
+    best = activitySignIn;
+  }
+  if (best != null) return GradeStudent.formatLastSignInDate(best);
+  return fallback;
+}
+
+bool _isStudentSignInEvent(Map<String, dynamic> data) {
+  final String raw =
+      ((data['event_name'] ?? data['event_type'] ?? data['type'] ?? '')
+              as String)
+          .trim()
+          .toLowerCase();
+  if (raw.isEmpty) return true;
+  if (raw.contains('approve') ||
+      raw.contains('reject') ||
+      raw.contains('registration')) {
+    return false;
+  }
+  return raw == 'login' ||
+      raw == 'device registered' ||
+      raw == 'open video' ||
+      raw == 'view document' ||
+      raw == 'download document' ||
+      raw.contains('login') ||
+      raw.contains('session');
+}
+
+/// Fetches the most recent sign-in timestamp per student across `devices`
+/// (`last_login`) and `analytics_events` (`created_at`) in chunks of 10.
+/// Best-effort: restricted sub-admins degrade cleanly without failing the table.
+Future<Map<String, DateTime>> _fetchLatestSignIns(
+  FirebaseFirestore db,
+  List<String> studentIds,
+) async {
+  if (studentIds.isEmpty) return const <String, DateTime>{};
+  final Map<String, DateTime> latest = <String, DateTime>{};
+
+  void record(String? id, DateTime? ts) {
+    if (id == null || id.isEmpty || ts == null) return;
+    final DateTime? prev = latest[id];
+    if (prev == null || ts.isAfter(prev)) latest[id] = ts;
+  }
+
+  for (int i = 0; i < studentIds.length; i += 10) {
+    final List<String> chunk = studentIds.sublist(
+      i,
+      i + 10 > studentIds.length ? studentIds.length : i + 10,
+    );
+    try {
+      final QuerySnapshot<Map<String, dynamic>> devicesSnap = await db
+          .collection('devices')
+          .where('user_id', whereIn: chunk)
+          .get();
+      for (final doc in devicesSnap.docs) {
+        final Map<String, dynamic> data = doc.data();
+        if (data['is_deleted'] == true) continue;
+        record(
+          data['user_id'] as String?,
+          GradeStudent.parseTimestamp(data['last_login']),
+        );
+      }
+    } catch (_) {
+      // Restricted role or missing collection in test fakes.
+    }
+
+    try {
+      final QuerySnapshot<Map<String, dynamic>> eventsSnap = await db
+          .collection('analytics_events')
+          .where('user_id', whereIn: chunk)
+          .get();
+      for (final doc in eventsSnap.docs) {
+        final Map<String, dynamic> data = doc.data();
+        if (!_isStudentSignInEvent(data)) continue;
+        record(
+          data['user_id'] as String?,
+          GradeStudent.parseTimestamp(data['created_at'] ?? data['timestamp']),
+        );
+      }
+    } catch (_) {
+      // Restricted role or missing collection in test fakes.
+    }
+  }
+  return latest;
 }
 
 /// Live per-student plan summaries for [studentIds].

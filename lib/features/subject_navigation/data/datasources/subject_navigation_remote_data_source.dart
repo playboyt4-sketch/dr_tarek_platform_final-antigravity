@@ -18,7 +18,11 @@ class SubjectNavigationRemoteDataSource {
     QuerySnapshot<Map<String, dynamic>> snapshot,
   ) {
     return snapshot.docs
-        .where((doc) => doc.data()['is_archived'] != true)
+        .where(
+          (doc) =>
+              doc.data()['is_archived'] != true &&
+              doc.data()['is_visible'] != false,
+        )
         .map((doc) {
           final data = doc.data();
           final String? key = data['section_key'] as String?;
@@ -71,7 +75,7 @@ class SubjectNavigationRemoteDataSource {
     required String sectionId,
   }) {
     return snapshot.docs
-        .where((doc) => doc.data()['is_archived'] != true)
+        .where((doc) => isLectureVisibleToStudent(doc.data()))
         .map((doc) {
           final data = doc.data();
           return LectureSummary(
@@ -134,6 +138,12 @@ class SubjectNavigationRemoteDataSource {
     return Duration(seconds: value.round());
   }
 }
+
+/// Returns whether a lecture document should appear in the student app.
+/// Archived or explicitly hidden (`is_visible: false`) lectures stay hidden
+/// even while `status == 'published'` on the Dashboard.
+bool isLectureVisibleToStudent(Map<String, dynamic> data) =>
+    data['is_archived'] != true && data['is_visible'] != false;
 
 /// Resolves a lecture duration from any supported Firestore field or nested
 /// video/first_video metadata map, supporting numbers (seconds) and formatted

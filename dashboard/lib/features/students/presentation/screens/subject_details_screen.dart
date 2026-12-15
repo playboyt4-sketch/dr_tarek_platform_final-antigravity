@@ -426,7 +426,7 @@ class _LecturesTable extends ConsumerWidget {
         border: Border.all(color: const Color(0xFFE5E7EB)),
       ),
       child: ResponsiveHorizontalTable(
-        minTableWidth: 720,
+        minTableWidth: 800,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -465,6 +465,19 @@ class _LecturesTable extends ConsumerWidget {
                       width: 100,
                       child: Text(
                         'Status',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: 'Google Sans Flex',
+                          fontWeight: FontWeight.w400,
+                          fontSize: 14,
+                          color: Color(0xFF6B7280),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(
+                      width: 84,
+                      child: Text(
+                        'Visible',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontFamily: 'Google Sans Flex',
@@ -583,6 +596,41 @@ class _LecturesTable extends ConsumerWidget {
                               ),
                             ),
                             SizedBox(
+                              width: 84,
+                              child: Center(
+                                child: Tooltip(
+                                  message: lecture.isStudentVisible
+                                      ? 'ظاهرة للطلاب — اضغط للإخفاء'
+                                      : 'مخفية عن الطلاب — اضغط للإظهار',
+                                  child: Switch(
+                                    key: ValueKey<String>(
+                                      'lecture_visibility_${lecture.id}',
+                                    ),
+                                    value: lecture.isStudentVisible,
+                                    activeTrackColor: const Color(0xFF10B981),
+                                    inactiveTrackColor: const Color(0xFF9CA3AF),
+                                    thumbColor:
+                                        const WidgetStatePropertyAll<Color>(
+                                          Colors.white,
+                                        ),
+                                    trackOutlineColor:
+                                        const WidgetStatePropertyAll<Color>(
+                                          Colors.transparent,
+                                        ),
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    onChanged: (bool visible) =>
+                                        _toggleLectureVisibility(
+                                          context,
+                                          ref,
+                                          lecture,
+                                          visible,
+                                        ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            SizedBox(
                               width: 160,
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
@@ -635,6 +683,25 @@ class _LecturesTable extends ConsumerWidget {
     );
   }
 
+  Future<void> _toggleLectureVisibility(
+    BuildContext context,
+    WidgetRef ref,
+    SubjectLecture lecture,
+    bool visible,
+  ) async {
+    try {
+      await ref
+          .read(subjectDetailsControllerProvider)
+          .setLectureVisible(lecture, visible);
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذّر تحديث ظهور المحاضرة.')),
+        );
+      }
+    }
+  }
+
   Future<void> _confirmDeleteLecture(
     BuildContext context,
     WidgetRef ref,
@@ -667,27 +734,36 @@ class _LectureStatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool hiddenPublished = lecture.isPublished && !lecture.isVisible;
     final bool scheduled =
         !lecture.isPublished &&
         lecture.publishDate != null &&
         lecture.publishDate!.isAfter(DateTime.now());
-    final String label = lecture.isPublished
+    final String label = hiddenPublished
+        ? 'مخفي'
+        : lecture.isPublished
         ? 'منشور'
         : scheduled
         ? 'مجدول'
         : 'مسودة';
-    final Color foreground = lecture.isPublished
+    final Color foreground = hiddenPublished
+        ? const Color(0xFF4B5563)
+        : lecture.isPublished
         ? const Color(0xFF15803D)
         : scheduled
         ? const Color(0xFF1D4ED8)
         : const Color(0xFFB45309);
-    final Color background = lecture.isPublished
+    final Color background = hiddenPublished
+        ? const Color(0xFFF3F4F6)
+        : lecture.isPublished
         ? const Color(0xFFDCFCE7)
         : scheduled
         ? const Color(0xFFDBEAFE)
         : const Color(0xFFFEF3C7);
     return Tooltip(
-      message: lecture.isPublished
+      message: hiddenPublished
+          ? 'منشورة على الداشبورد لكنها مخفية عن الطلاب'
+          : lecture.isPublished
           ? 'ظاهرة للطلاب في التطبيق'
           : scheduled
           ? 'مجدولة للنشر — مخفية حتى موعدها'

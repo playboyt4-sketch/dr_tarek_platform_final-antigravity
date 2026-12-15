@@ -27,7 +27,13 @@ class LectureRemoteDataSource {
         .orderBy('display_order')
         .get();
 
-    return snapshot.docs.map((doc) {
+    return snapshot.docs
+        .where(
+          (doc) =>
+              doc.data()['is_archived'] != true &&
+              doc.data()['is_visible'] != false,
+        )
+        .map((doc) {
       final data = doc.data();
 
       return Lecture(

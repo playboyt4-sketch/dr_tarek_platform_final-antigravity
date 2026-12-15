@@ -1,3 +1,4 @@
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -568,5 +569,96 @@ void main() {
         'https://cdn.example.com/cover.png',
       );
     });
+
+    testWidgets(
+      'lecture visibility toggle hides published lectures while keeping '
+      'published status',
+      (WidgetTester tester) async {
+        final FakeFirebaseFirestore fake = FakeFirebaseFirestore();
+        await fake.collection('lectures').doc('lec-1').set(<String, dynamic>{
+          'title': 'المحاضرة الأولى',
+          'status': 'published',
+          'is_visible': true,
+          'is_deleted': false,
+        });
+
+        final SubjectDetailsController controller = SubjectDetailsController(
+          fake,
+        );
+        const SubjectLecture visibleLecture = SubjectLecture(
+          id: 'lec-1',
+          title: 'المحاضرة الأولى',
+          displayOrder: 1,
+          status: 'published',
+          isVisible: true,
+        );
+        const SubjectLecture hiddenLecture = SubjectLecture(
+          id: 'lec-2',
+          title: 'المحاضرة الثانية',
+          displayOrder: 2,
+          status: 'published',
+          isVisible: false,
+        );
+
+        tester.view.physicalSize = const Size(1440, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              subjectDetailsControllerProvider.overrideWithValue(controller),
+              subjectDetailsProvider('sub-1').overrideWith(
+                (ref) => Stream.value(
+                  const SubjectDetails(
+                    id: 'sub-1',
+                    title: 'محاسبة مالية',
+                    isVisible: true,
+                  ),
+                ),
+              ),
+              for (final SubjectContentTab tab in SubjectContentTab.values)
+                tabLecturesProvider((subjectId: 'sub-1', tab: tab)).overrideWith(
+                  (ref) => Stream.value(
+                    tab == SubjectContentTab.lectures
+                        ? const <SubjectLecture>[visibleLecture, hiddenLecture]
+                        : const <SubjectLecture>[],
+                  ),
+                ),
+            ],
+            child: const MaterialApp(
+              home: Scaffold(
+                body: SubjectDetailsScreen(
+                  gradeKey: 'grade_one',
+                  subjectId: 'sub-1',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('منشور'), findsOneWidget);
+        expect(find.text('مخفي'), findsOneWidget);
+
+        final Switch lec1Switch = tester.widget<Switch>(
+          find.byKey(const ValueKey<String>('lecture_visibility_lec-1')),
+        );
+        final Switch lec2Switch = tester.widget<Switch>(
+          find.byKey(const ValueKey<String>('lecture_visibility_lec-2')),
+        );
+        expect(lec1Switch.value, isTrue);
+        expect(lec2Switch.value, isFalse);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('lecture_visibility_lec-1')),
+        );
+        await tester.pumpAndSettle();
+
+        final doc = await fake.collection('lectures').doc('lec-1').get();
+        expect(doc.data()?['is_visible'], isFalse);
+        expect(doc.data()?['status'], 'published');
+      },
+    );
   });
 }

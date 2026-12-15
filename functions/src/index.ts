@@ -1378,6 +1378,40 @@ async function registerKnownDevice(input: {
   return {kind: "created", deviceDocId: created.id};
 }
 
+/**
+ * Persists the latest sign-in timestamp onto `users/{userId}` on a best-effort
+ * basis so Dashboard student tables and analytics reflect live sign-in times.
+ * @param {string} userId The signed-in user document ID.
+ * @return {Promise<void>} Resolves once updated (failures are logged only).
+ */
+async function touchUserLastLogin(userId: string): Promise<void> {
+  if (!userId) return;
+  try {
+    const now = FieldValue.serverTimestamp();
+    await db.collection("users").doc(userId).update({
+      last_login: now,
+      last_sign_in: now,
+      updated_at: now,
+    });
+  } catch (error) {
+    console.warn("touchUserLastLogin failed for", userId, error);
+  }
+}
+
+/**
+ * Returns true when a lecture document is visible to students (not soft-deleted,
+ * not archived, and not explicitly hidden via `is_visible: false`).
+ * @param {Record<string, any>} lecture Lecture document data.
+ * @return {boolean} Whether students may access the lecture.
+ */
+function isLectureStudentVisible(lecture: Record<string, any>): boolean {
+  return (
+    lecture.is_deleted !== true &&
+    lecture.is_archived !== true &&
+    lecture.is_visible !== false
+  );
+}
+
 async function assertLectureAccessNotDenied(studentId: string, lectureId: string): Promise<void> {
   const grantSnap = await db
     .collection("lecture_access_grants")
@@ -2808,7 +2842,10 @@ export const verifyPhonePassword = onCall(SECURE_CALL_OPTS, async (request) => {
     force_password_change: user.force_password_change === true,
   });
 
-  await writeAnalyticsEvent(userDoc.id, "Login", userDoc.id, {method: "phone_password"}, request);
+  await Promise.all([
+    touchUserLastLogin(userDoc.id),
+    writeAnalyticsEvent(userDoc.id, "Login", userDoc.id, {method: "phone_password"}, request),
+  ]);
   return {token, userId: userDoc.id};
 });
 
@@ -2913,10 +2950,13 @@ export const onLoginAttempt = onCall(SECURE_CALL_OPTS, async (request) => {
     console.warn("Subject authorization rebind on login failed:", rebindError);
   }
 
-  await writeAnalyticsEvent(userId, "Device Registered", outcome.deviceDocId, {
-    status: outcome.kind === "existing" ? "existing_device" : "new_device",
-    platform,
-  }, request);
+  await Promise.all([
+    touchUserLastLogin(userId),
+    writeAnalyticsEvent(userId, "Device Registered", outcome.deviceDocId, {
+      status: outcome.kind === "existing" ? "existing_device" : "new_device",
+      platform,
+    }, request),
+  ]);
 
   return {
     allowed: true,
@@ -3335,6 +3375,9 @@ async function resolveSessionContent(
     throw new HttpsError("not-found", "Lecture not found.");
   }
   const lecture = dataOf(lectureSnap.data());
+  if (!isLectureStudentVisible(lecture)) {
+    throw new HttpsError("permission-denied", "This lecture is currently hidden.");
+  }
   const lectureSubjectId = getString(lecture.subject_id);
   if (lectureSubjectId && lectureSubjectId !== subjectId) {
     throw new HttpsError("permission-denied", "Lecture does not belong to this subject.");
@@ -5088,6 +5131,9 @@ export const generateBunnySignedUrl = onCall({
     throw new HttpsError("not-found", "Lecture not found.");
   }
   const lecture = dataOf(lectureSnap.data());
+  if (!isLectureStudentVisible(lecture)) {
+    throw new HttpsError("permission-denied", "This lecture is currently hidden.");
+  }
   const lectureSubjectId = getString(lecture.subject_id);
   const linkedSubjectId = subjectId ?? lectureSubjectId;
 
@@ -5978,7 +6024,11 @@ async function resolveDocumentAccess(userId: string, resourceId: string) {
   await assertLectureAccessNotDenied(userId, lectureId);
   const lectureSnap = await db.collection("lectures").doc(lectureId).get();
   if (!lectureSnap.exists) throw new HttpsError("not-found", "Lecture not found.");
-  const sectionId = getString(lectureSnap.data()?.section_id);
+  const lectureData = dataOf(lectureSnap.data());
+  if (!isLectureStudentVisible(lectureData)) {
+    throw new HttpsError("permission-denied", "This lecture is currently hidden.");
+  }
+  const sectionId = getString(lectureData.section_id);
   if (!sectionId) throw new HttpsError("failed-precondition", "Lecture section is missing.");
   const sectionSnap = await db.collection("subject_sections").doc(sectionId).get();
   const subjectId = getString(sectionSnap.data()?.subject_id);
@@ -6093,6 +6143,9 @@ export const getLectureResources = onCall({
   const lectureSnap = await db.collection("lectures").doc(lectureId).get();
   if (!lectureSnap.exists) throw new HttpsError("not-found", "Lecture not found.");
   const lecture = dataOf(lectureSnap.data());
+  if (!isLectureStudentVisible(lecture)) {
+    throw new HttpsError("permission-denied", "This lecture is currently hidden.");
+  }
   const subjectId = getString(lecture.subject_id);
   if (!subjectId) throw new HttpsError("failed-precondition", "Lecture subject is missing.");
   // Startup-latency optimization (I/O concurrency only): once subjectId is
@@ -6289,7 +6342,10 @@ export const getSectionDisplayMedia = onCall({
     .orderBy("display_order")
     .get();
 
-  const items = await Promise.all(lecturesSnap.docs.map(async (ldoc) => {
+  const visibleLectureDocs = lecturesSnap.docs.filter((ldoc) =>
+    isLectureStudentVisible(dataOf(ldoc.data())),
+  );
+  const items = await Promise.all(visibleLectureDocs.map(async (ldoc) => {
     try {
       const lectureData = dataOf(ldoc.data());
       const docThumb =
@@ -7774,38 +7830,47 @@ export const onDeviceTokenRefresh = onCall(SECURE_CALL_OPTS, async (request) => 
       .limit(1)
       .get();
     if (!userDevices.empty) {
-      await userDevices.docs[0].ref.update({
-        fcm_token: fcmToken,
-        device_id: deviceId,
-        last_login: FieldValue.serverTimestamp(),
-        updated_at: FieldValue.serverTimestamp(),
-        updated_by: "system",
-      });
+      await Promise.all([
+        userDevices.docs[0].ref.update({
+          fcm_token: fcmToken,
+          device_id: deviceId,
+          last_login: FieldValue.serverTimestamp(),
+          updated_at: FieldValue.serverTimestamp(),
+          updated_by: "system",
+        }),
+        touchUserLastLogin(userId),
+      ]);
       return {updated: true};
     }
 
     // Otherwise create device document so push notification is guaranteed to deliver
-    await db.collection("devices").add({
-      user_id: userId,
-      device_id: deviceId,
-      fcm_token: fcmToken,
-      platform: "unknown",
-      last_login: FieldValue.serverTimestamp(),
-      created_at: FieldValue.serverTimestamp(),
-      updated_at: FieldValue.serverTimestamp(),
-      created_by: "system",
-      updated_by: "system",
-      is_deleted: false,
-    });
+    await Promise.all([
+      db.collection("devices").add({
+        user_id: userId,
+        device_id: deviceId,
+        fcm_token: fcmToken,
+        platform: "unknown",
+        last_login: FieldValue.serverTimestamp(),
+        created_at: FieldValue.serverTimestamp(),
+        updated_at: FieldValue.serverTimestamp(),
+        created_by: "system",
+        updated_by: "system",
+        is_deleted: false,
+      }),
+      touchUserLastLogin(userId),
+    ]);
     return {updated: true};
   }
 
-  await deviceSnap.docs[0].ref.update({
-    fcm_token: fcmToken,
-    last_login: FieldValue.serverTimestamp(),
-    updated_at: FieldValue.serverTimestamp(),
-    updated_by: "system",
-  });
+  await Promise.all([
+    deviceSnap.docs[0].ref.update({
+      fcm_token: fcmToken,
+      last_login: FieldValue.serverTimestamp(),
+      updated_at: FieldValue.serverTimestamp(),
+      updated_by: "system",
+    }),
+    touchUserLastLogin(userId),
+  ]);
   return {updated: true};
 });
 

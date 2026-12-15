@@ -991,6 +991,7 @@ class _ActivityCardContent extends StatelessWidget {
             weeklyActivity: weeklyActivity,
             activeToday: activeToday,
             yTicks: yTicks,
+            weekLabels: analytics.weekLabels,
           ),
         ],
       ),
@@ -1002,11 +1003,13 @@ class _ActivityChart extends StatelessWidget {
   final List<int> weeklyActivity;
   final int activeToday;
   final List<int> yTicks;
+  final List<String> weekLabels;
 
   const _ActivityChart({
     required this.weeklyActivity,
     required this.activeToday,
     required this.yTicks,
+    this.weekLabels = const <String>[],
   });
 
   // Grid area height. Ticks are always 6 uniform steps from the ceiling
@@ -1016,9 +1019,11 @@ class _ActivityChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // No real data → clean quiet grid only, no line at all.
+    // Draw curve whenever any day in the 7-day window has real activity.
     final bool showCurve =
-        activeToday != 0 && weeklyActivity.fold(0, math.max) > 0;
+        activeToday > 0 || weeklyActivity.fold(0, math.max) > 0;
+    final List<String> labels =
+        weekLabels.length == 7 ? weekLabels : HomeFigmaData.weekDays;
     final int ceiling = yTicks.first;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1087,7 +1092,7 @@ class _ActivityChart extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: <Widget>[
-              for (final day in HomeFigmaData.weekDays)
+              for (final day in labels)
                 Flexible(
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
@@ -1140,6 +1145,8 @@ class _ActivityCurvePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (values.isEmpty) return;
     final Offset start = _pointAt(0, size);
+    const double edgePad = 6;
+    final double maxY = size.height - edgePad;
     final Path path = Path()..moveTo(start.dx, start.dy);
     for (int i = 0; i < values.length - 1; i++) {
       final Offset p0 = _pointAt(i == 0 ? i : i - 1, size);
@@ -1147,9 +1154,16 @@ class _ActivityCurvePainter extends CustomPainter {
       final Offset p2 = _pointAt(i + 1, size);
       final Offset p3 =
           _pointAt(i + 2 >= values.length ? i + 1 : i + 2, size);
-      final Offset c1 = p1 + (p2 - p0) / 6;
-      final Offset c2 = p2 - (p3 - p1) / 6;
-      path.cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, p2.dx, p2.dy);
+      final double c1y = (p1.dy + (p2.dy - p0.dy) / 6).clamp(edgePad, maxY);
+      final double c2y = (p2.dy - (p3.dy - p1.dy) / 6).clamp(edgePad, maxY);
+      path.cubicTo(
+        p1.dx + (p2.dx - p0.dx) / 6,
+        c1y,
+        p2.dx - (p3.dx - p1.dx) / 6,
+        c2y,
+        p2.dx,
+        p2.dy,
+      );
     }
     canvas.drawPath(
       path,
