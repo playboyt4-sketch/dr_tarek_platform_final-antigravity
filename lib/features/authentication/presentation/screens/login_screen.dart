@@ -806,12 +806,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             child: Center(
                               child: _FaceIdQuickLoginButton(
                                 disabled: isLoading,
-                                iconColor: semantic.isDark
-                                    ? semantic.primary
-                                    : const Color(0xFF0A66FF),
+                                iconColor: semantic.primary,
                                 labelColor: semantic.isDark
                                     ? semantic.textPrimary
-                                    : const Color(0xFF1F2937),
+                                    : Colors.black,
                                 onTap: _loginWithFaceIdButton,
                               ),
                             ),
