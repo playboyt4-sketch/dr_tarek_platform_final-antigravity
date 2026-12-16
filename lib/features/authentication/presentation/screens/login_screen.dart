@@ -57,12 +57,9 @@ import 'auth_gate.dart';
 // ---------------------------------------------------------------------------
 abstract final class _LoginDesign {
   static const canvasWidth = 393.0;
-  static const canvasHeight = 852.0;
 
   static const heroX = 12.0;
-  static const heroY = 50.0;
   static const heroWidth = 369.0;
-  static const heroHeight = 320.0;
   static const heroRadius = 35.0;
   // Figma export for this frame (puzzle art + waving boy), renamed to
   // snake_case — the shipped file had spaces + trailing space which breaks
@@ -70,22 +67,12 @@ abstract final class _LoginDesign {
   static const heroAsset = 'assets/images/current_student_sign_in.png';
 
   static const backX = 24.0;
-  static const backY = 64.0;
   static const backSize = 44.0;
 
-  static const titleY = 401.0;
-
   static const fieldX = 23.0;
-  static const phoneY = 486.0;
-  static const passwordY = 569.0;
   static const fieldWidth = 347.0;
 
-  static const forgetY = 655.0;
   static const optionsRowHeight = 32.0;
-
-  static const buttonX = 24.0;
-  static const buttonY = 754.0;
-  static const buttonWidth = 345.0;
 }
 
 /// Current Student - Sign In (Figma node 52-143, 393x852, `#FFFCF7`).
@@ -209,6 +196,61 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         return;
       }
 
+      _passwordController.text = saved.password;
+      await _login(fromBiometric: true);
+    } finally {
+      _checkingBiometricForPhone = false;
+    }
+  }
+
+  /// Flow 3: Tapping the Face ID icon between Remember me and Login.
+  /// Signs the student in using their saved biometric credential without
+  /// requiring them to type a phone number or password (or uses the typed
+  /// phone number's credential if already filled).
+  Future<void> _loginWithFaceIdButton() async {
+    if (_isSubmitting || _checkingBiometricForPhone) return;
+    _checkingBiometricForPhone = true;
+    if (mounted) {
+      setState(() => _terminalMessage = null);
+    }
+    try {
+      final bioService = ref.read(biometricLockServiceProvider);
+      final supported = await bioService.isBiometricSupported();
+      if (!mounted) return;
+      if (!supported) {
+        setState(() {
+          _terminalMessage =
+              'ميزة Face ID / البصمة غير متاحة على هذا الجهاز.';
+        });
+        return;
+      }
+
+      final credStore = ref.read(biometricCredentialStoreProvider);
+      final typedPhone = normalizeEgyptianPhone(_phoneController.text);
+      final SavedAccountCredential? saved = isValidEgyptianPhone(typedPhone)
+          ? await credStore.readCredential(typedPhone)
+          : await credStore.readLatestCredential();
+      if (!mounted) return;
+
+      if (saved == null ||
+          !saved.biometricEnabled ||
+          saved.password.isEmpty) {
+        setState(() {
+          _terminalMessage =
+              'سجّل الدخول برقم الهاتف وكلمة المرور أولاً لتفعيل الدخول السريع بـ Face ID.';
+        });
+        return;
+      }
+
+      final verified = await bioService.authenticate(
+        localizedReason: 'تسجيل الدخول السريع باستخدام Face ID',
+      );
+      if (!mounted || !verified) return;
+
+      // Mark the phone before updating the controller so `_onPhoneChanged`
+      // does not re-trigger a duplicate Face ID prompt.
+      _lastBiometricAttemptedPhone = saved.phoneNumber;
+      _phoneController.text = saved.phoneNumber;
       _passwordController.text = saved.password;
       await _login(fromBiometric: true);
     } finally {
@@ -467,19 +509,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             final backY = heroY + context.rsV(12);
             final titleY = heroY + heroHeight + context.rsV(12);
             final phoneY = titleY + context.rsV(32);
-            final formEstimatedHeight = 208.0 + (authError != null ? 36.0 : 0.0);
-            final buttonY = isKeyboardOpen
-                ? phoneY + formEstimatedHeight + context.rsV(20)
-                : math.max(
-                    phoneY + formEstimatedHeight + context.rsV(16),
-                    availableHeight - context.rsV(76),
-                  );
-            final totalHeight = isKeyboardOpen
-                ? buttonY + context.rsV(80)
-                : math.max(availableHeight, buttonY + context.rsV(80));
+            final bodyMinHeight = 356.0 + (authError != null ? 44.0 : 0.0);
+            final totalHeight = math.max(
+              availableHeight,
+              phoneY + bodyMinHeight + context.rsV(20),
+            );
+            final canScroll = isKeyboardOpen || totalHeight > availableHeight;
 
             return SingleChildScrollView(
-              physics: isKeyboardOpen
+              physics: canScroll
                   ? const ClampingScrollPhysics()
                   : const NeverScrollableScrollPhysics(),
               child: ConstrainedBox(
@@ -550,242 +588,264 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       ),
                     ),
 
-                    // --- 4+5. Phone + password fields inside one Form with explicit spacing
+                    // --- 4+5+6. Form + centered Face ID trigger + Login CTA
                     Positioned(
                       left: context.rs(_LoginDesign.fieldX),
                       top: phoneY,
+                      bottom: context.rsV(20),
                       width: context.rs(_LoginDesign.fieldWidth),
-                      child: Form(
-                        key: _formKey,
-                        child: AutofillGroup(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              TextFormField(
-                                controller: _phoneController,
-                                keyboardType: TextInputType.phone,
-                                textDirection: TextDirection.ltr,
-                                textInputAction: TextInputAction.next,
-                                autofillHints: const [
-                                  AutofillHints.username,
-                                  AutofillHints.telephoneNumber,
-                                ],
-                                validator: (value) {
-                                  final normalized =
-                                      normalizeEgyptianPhone(value ?? '');
-                                  if (normalized.isEmpty) {
-                                    return l10n.errorValidation;
-                                  }
-                                  if (!isValidEgyptianPhone(normalized)) {
-                                    return 'يرجى إدخال رقم هاتف مصري صحيح';
-                                  }
-                                  return null;
-                                },
-                                style: AppTypography.titleMedium(
-                                  context,
-                                  color: semantic.textPrimary,
-                                ),
-                                decoration: _fieldDecoration(
-                                  context,
-                                  hint: 'phone number',
-                                  prefixIcon: SvgPicture.asset(
-                                    'assets/images/Smartphone.svg',
-                                    width: 20,
-                                    height: 20,
-                                    colorFilter: ColorFilter.mode(
-                                      semantic.inputHint,
-                                      BlendMode.srcIn,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Form(
+                            key: _formKey,
+                            child: AutofillGroup(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  TextFormField(
+                                    controller: _phoneController,
+                                    keyboardType: TextInputType.phone,
+                                    textDirection: TextDirection.ltr,
+                                    textInputAction: TextInputAction.next,
+                                    autofillHints: const [
+                                      AutofillHints.username,
+                                      AutofillHints.telephoneNumber,
+                                    ],
+                                    validator: (value) {
+                                      final normalized =
+                                          normalizeEgyptianPhone(value ?? '');
+                                      if (normalized.isEmpty) {
+                                        return l10n.errorValidation;
+                                      }
+                                      if (!isValidEgyptianPhone(normalized)) {
+                                        return 'يرجى إدخال رقم هاتف مصري صحيح';
+                                      }
+                                      return null;
+                                    },
+                                    style: AppTypography.titleMedium(
+                                      context,
+                                      color: semantic.textPrimary,
                                     ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              TextFormField(
-                                controller: _passwordController,
-                                obscureText: _obscurePassword,
-                                autofillHints: const [
-                                  AutofillHints.password,
-                                ],
-                                textInputAction: TextInputAction.done,
-                                onFieldSubmitted: (_) =>
-                                    isLoading ? null : _login(),
-                                validator: (value) =>
-                                    (value == null || value.isEmpty)
-                                        ? l10n.errorValidation
-                                        : null,
-                                style: AppTypography.titleMedium(
-                                  context,
-                                  color: semantic.textPrimary,
-                                ),
-                                decoration: _fieldDecoration(
-                                  context,
-                                  hint: 'Password',
-                                  prefixIcon: Icon(
-                                    Icons.lock_outline,
-                                    size: 20,
-                                    color: semantic.inputHint,
-                                  ),
-                                  suffixIcon: IconButton(
-                                    key: const Key(
-                                      'passwordVisibilityToggle',
-                                    ),
-                                    onPressed: () => setState(
-                                      () => _obscurePassword =
-                                          !_obscurePassword,
-                                    ),
-                                    icon: SvgPicture.asset(
-                                      _obscurePassword
-                                          ? 'assets/images/Eye.svg'
-                                          : 'assets/images/Eye off.svg',
-                                      width: 24,
-                                      height: 24,
-                                      colorFilter: ColorFilter.mode(
-                                        semantic.inputHint,
-                                        BlendMode.srcIn,
+                                    decoration: _fieldDecoration(
+                                      context,
+                                      hint: 'phone number',
+                                      prefixIcon: SvgPicture.asset(
+                                        'assets/images/Smartphone.svg',
+                                        width: 20,
+                                        height: 20,
+                                        colorFilter: ColorFilter.mode(
+                                          semantic.inputHint,
+                                          BlendMode.srcIn,
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              SizedBox(
-                                height: context.rsV(
-                                  _LoginDesign.optionsRowHeight,
-                                ),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.center,
-                                  children: [
-                                    Expanded(
-                                      child: Align(
-                                        alignment: Alignment.centerLeft,
-                                        child: GestureDetector(
-                                          onTap: () => _setRememberMe(
-                                            !_rememberMe,
+                                  const SizedBox(height: 16),
+                                  TextFormField(
+                                    controller: _passwordController,
+                                    obscureText: _obscurePassword,
+                                    autofillHints: const [
+                                      AutofillHints.password,
+                                    ],
+                                    textInputAction: TextInputAction.done,
+                                    onFieldSubmitted: (_) =>
+                                        isLoading ? null : _login(),
+                                    validator: (value) =>
+                                        (value == null || value.isEmpty)
+                                            ? l10n.errorValidation
+                                            : null,
+                                    style: AppTypography.titleMedium(
+                                      context,
+                                      color: semantic.textPrimary,
+                                    ),
+                                    decoration: _fieldDecoration(
+                                      context,
+                                      hint: 'Password',
+                                      prefixIcon: Icon(
+                                        Icons.lock_outline,
+                                        size: 20,
+                                        color: semantic.inputHint,
+                                      ),
+                                      suffixIcon: IconButton(
+                                        key: const Key(
+                                          'passwordVisibilityToggle',
+                                        ),
+                                        onPressed: () => setState(
+                                          () => _obscurePassword =
+                                              !_obscurePassword,
+                                        ),
+                                        icon: SvgPicture.asset(
+                                          _obscurePassword
+                                              ? 'assets/images/Eye.svg'
+                                              : 'assets/images/Eye off.svg',
+                                          width: 24,
+                                          height: 24,
+                                          colorFilter: ColorFilter.mode(
+                                            semantic.inputHint,
+                                            BlendMode.srcIn,
                                           ),
-                                          behavior: HitTestBehavior.opaque,
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              SizedBox(
-                                                width: 24,
-                                                height: 24,
-                                                child: Checkbox(
-                                                  value: _rememberMe,
-                                                  onChanged: (value) =>
-                                                      _setRememberMe(
-                                                    value ?? false,
-                                                  ),
-                                                  activeColor: semantic.primary,
-                                                  materialTapTargetSize:
-                                                      MaterialTapTargetSize
-                                                          .shrinkWrap,
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 16),
+                                  SizedBox(
+                                    height: context.rsV(
+                                      _LoginDesign.optionsRowHeight,
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.center,
+                                      children: [
+                                        Expanded(
+                                          child: Align(
+                                            alignment: Alignment.centerLeft,
+                                            child: GestureDetector(
+                                              onTap: () => _setRememberMe(
+                                                !_rememberMe,
                                               ),
-                                              const SizedBox(width: 6),
-                                              Flexible(
+                                              behavior: HitTestBehavior.opaque,
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  SizedBox(
+                                                    width: 24,
+                                                    height: 24,
+                                                    child: Checkbox(
+                                                      value: _rememberMe,
+                                                      onChanged: (value) =>
+                                                          _setRememberMe(
+                                                        value ?? false,
+                                                      ),
+                                                      activeColor:
+                                                          semantic.primary,
+                                                      materialTapTargetSize:
+                                                          MaterialTapTargetSize
+                                                              .shrinkWrap,
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Flexible(
+                                                    child: Text(
+                                                      'Remember me',
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: AppTypography
+                                                          .bodyThin(
+                                                        context,
+                                                        color: semantic.isDark
+                                                            ? semantic
+                                                                .textPrimary
+                                                            : Colors.black,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: Align(
+                                            alignment: Alignment.centerRight,
+                                            child: GestureDetector(
+                                              onTap: () =>
+                                                  showForgotPasswordSheet(
+                                                context: context,
+                                                phoneNumber:
+                                                    _phoneController.text,
+                                              ),
+                                              behavior: HitTestBehavior.opaque,
+                                              child: Padding(
+                                                padding: EdgeInsets.symmetric(
+                                                  vertical: context.rsV(4),
+                                                ),
                                                 child: Text(
-                                                  'Remember me',
+                                                  'Forget password?',
                                                   maxLines: 1,
                                                   overflow:
                                                       TextOverflow.ellipsis,
+                                                  textAlign: TextAlign.right,
                                                   style:
                                                       AppTypography.bodyThin(
                                                     context,
-                                                    color: semantic.isDark ? semantic.textPrimary : Colors.black,
+                                                    color: semantic.isDark
+                                                        ? semantic.textPrimary
+                                                        : Colors.black,
                                                   ),
                                                 ),
                                               ),
-                                            ],
+                                            ),
                                           ),
                                         ),
-                                      ),
+                                      ],
                                     ),
-                                    Expanded(
-                                      child: Align(
-                                        alignment: Alignment.centerRight,
-                                        child: GestureDetector(
-                                          onTap: () =>
-                                              showForgotPasswordSheet(
-                                            context: context,
-                                            phoneNumber:
-                                                _phoneController.text,
-                                          ),
-                                          behavior: HitTestBehavior.opaque,
-                                          child: Padding(
-                                            padding: EdgeInsets.symmetric(
-                                              vertical: context.rsV(4),
-                                            ),
-                                            child: Text(
-                                              'Forget password?',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              textAlign: TextAlign.right,
-                                              style: AppTypography.bodyThin(
-                                                context,
-                                                color: semantic.isDark ? semantic.textPrimary : Colors.black,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
+                                  ),
+                                  if (authError != null) ...[
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      authError,
+                                      textAlign: TextAlign.center,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTypography.bodyRegular(
+                                        context,
+                                        color: semantic.error,
                                       ),
                                     ),
                                   ],
-                                ),
+                                ],
                               ),
-                              if (authError != null) ...[
-                                const SizedBox(height: 12),
-                                Text(
-                                  authError,
-                                  textAlign: TextAlign.center,
-                                  style: AppTypography.bodyRegular(
-                                    context,
-                                    color: semantic.error,
-                                  ),
-                                ),
-                              ],
-                            ],
+                            ),
                           ),
-                        ),
-                      ),
-                    ),
-
-                    // --- 6. Primary CTA
-                    Positioned(
-                      left: context.rs(_LoginDesign.buttonX),
-                      top: buttonY,
-                      child: SizedBox(
-                        width: context.rs(_LoginDesign.buttonWidth),
-                        child: isLoading
-                            ? SizedBox(
-                                height: 56,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: semantic.primary.withValues(
-                                      alpha: 0.7,
+                          Expanded(
+                            child: Center(
+                              child: _FaceIdQuickLoginButton(
+                                disabled: isLoading,
+                                iconColor: semantic.isDark
+                                    ? semantic.primary
+                                    : const Color(0xFF0A66FF),
+                                labelColor: semantic.isDark
+                                    ? semantic.textPrimary
+                                    : const Color(0xFF1F2937),
+                                onTap: _loginWithFaceIdButton,
+                              ),
+                            ),
+                          ),
+                          isLoading
+                              ? SizedBox(
+                                  height: 56,
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: semantic.primary.withValues(
+                                        alpha: 0.7,
+                                      ),
+                                      borderRadius: BorderRadius.circular(
+                                        AppShapes.radiusFull,
+                                      ),
                                     ),
-                                    borderRadius: BorderRadius.circular(
-                                      AppShapes.radiusFull,
-                                    ),
-                                  ),
-                                  child: Center(
-                                    child: SizedBox(
-                                      width: 24,
-                                      height: 24,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.5,
-                                        color: semantic.onPrimary,
+                                    child: Center(
+                                      child: SizedBox(
+                                        width: 24,
+                                        height: 24,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.5,
+                                          color: semantic.onPrimary,
+                                        ),
                                       ),
                                     ),
                                   ),
+                                )
+                              : PrimaryButton(
+                                  label: 'Login',
+                                  variant: ButtonVariant.solid,
+                                  onPressed: _login,
                                 ),
-                              )
-                            : PrimaryButton(
-                                label: 'Login',
-                                variant: ButtonVariant.solid,
-                                onPressed: _login,
-                              ),
+                        ],
                       ),
                     ),
                   ],
@@ -799,4 +859,151 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   ),
 );
   }
+}
+
+class _FaceIdQuickLoginButton extends StatelessWidget {
+  final bool disabled;
+  final Color iconColor;
+  final Color labelColor;
+  final VoidCallback onTap;
+
+  const _FaceIdQuickLoginButton({
+    required this.disabled,
+    required this.iconColor,
+    required this.labelColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final iconSize = context.rs(42).clamp(34.0, 46.0);
+    return Semantics(
+      button: true,
+      enabled: !disabled,
+      label: 'use face id',
+      child: InkWell(
+        key: const ValueKey('biometricQuickLoginButton'),
+        borderRadius: BorderRadius.circular(16),
+        onTap: disabled ? null : onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Opacity(
+            opacity: disabled ? 0.55 : 1.0,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CustomPaint(
+                  size: Size(iconSize, iconSize),
+                  painter: _FaceIdGlyphPainter(color: iconColor),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'use face id',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.bodyThin(
+                    context,
+                    color: labelColor,
+                  ).copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Draws the blue rounded Apple Face ID icon (4 corner brackets, eyes, L-nose,
+/// and smile) sharply at any display density.
+class _FaceIdGlyphPainter extends CustomPainter {
+  final Color color;
+
+  const _FaceIdGlyphPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w * 0.085
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    // Top-left corner bracket
+    canvas.drawPath(
+      Path()
+        ..moveTo(0.10 * w, 0.34 * h)
+        ..lineTo(0.10 * w, 0.22 * h)
+        ..quadraticBezierTo(0.10 * w, 0.10 * h, 0.22 * w, 0.10 * h)
+        ..lineTo(0.34 * w, 0.10 * h),
+      paint,
+    );
+    // Top-right corner bracket
+    canvas.drawPath(
+      Path()
+        ..moveTo(0.66 * w, 0.10 * h)
+        ..lineTo(0.78 * w, 0.10 * h)
+        ..quadraticBezierTo(0.90 * w, 0.10 * h, 0.90 * w, 0.22 * h)
+        ..lineTo(0.90 * w, 0.34 * h),
+      paint,
+    );
+    // Bottom-left corner bracket
+    canvas.drawPath(
+      Path()
+        ..moveTo(0.10 * w, 0.66 * h)
+        ..lineTo(0.10 * w, 0.78 * h)
+        ..quadraticBezierTo(0.10 * w, 0.90 * h, 0.22 * w, 0.90 * h)
+        ..lineTo(0.34 * w, 0.90 * h),
+      paint,
+    );
+    // Bottom-right corner bracket
+    canvas.drawPath(
+      Path()
+        ..moveTo(0.90 * w, 0.66 * h)
+        ..lineTo(0.90 * w, 0.78 * h)
+        ..quadraticBezierTo(0.90 * w, 0.90 * h, 0.78 * w, 0.90 * h)
+        ..lineTo(0.66 * w, 0.90 * h),
+      paint,
+    );
+
+    // Eyes
+    canvas.drawLine(
+      Offset(0.34 * w, 0.34 * h),
+      Offset(0.34 * w, 0.42 * h),
+      paint,
+    );
+    canvas.drawLine(
+      Offset(0.66 * w, 0.34 * h),
+      Offset(0.66 * w, 0.42 * h),
+      paint,
+    );
+
+    // Nose
+    canvas.drawPath(
+      Path()
+        ..moveTo(0.50 * w, 0.34 * h)
+        ..lineTo(0.50 * w, 0.53 * h)
+        ..quadraticBezierTo(0.50 * w, 0.57 * h, 0.45 * w, 0.57 * h),
+      paint,
+    );
+
+    // Smile
+    canvas.drawPath(
+      Path()
+        ..moveTo(0.35 * w, 0.66 * h)
+        ..quadraticBezierTo(0.50 * w, 0.77 * h, 0.65 * w, 0.66 * h),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _FaceIdGlyphPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

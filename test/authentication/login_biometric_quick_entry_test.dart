@@ -41,15 +41,26 @@ class _FakeBiometricClient implements BiometricAuthClient {
 
 class _InMemoryCredentialStore implements BiometricCredentialStore {
   final Map<String, SavedAccountCredential> entries = {};
+  String? _lastPhone;
 
   @override
   Future<void> deleteCredential(String rawPhone) async {
-    entries.remove(rawPhone.trim());
+    final phone = rawPhone.trim();
+    entries.remove(phone);
+    if (_lastPhone == phone) _lastPhone = null;
   }
 
   @override
   Future<SavedAccountCredential?> readCredential(String rawPhone) async {
     return entries[rawPhone.trim()];
+  }
+
+  @override
+  Future<SavedAccountCredential?> readLatestCredential() async {
+    if (_lastPhone != null && entries[_lastPhone] != null) {
+      return entries[_lastPhone];
+    }
+    return entries.values.isEmpty ? null : entries.values.first;
   }
 
   @override
@@ -64,6 +75,7 @@ class _InMemoryCredentialStore implements BiometricCredentialStore {
       password: password,
       biometricEnabled: biometricEnabled,
     );
+    if (biometricEnabled) _lastPhone = phone;
   }
 
   @override
@@ -152,7 +164,7 @@ void main() {
   });
 
   testWidgets(
-    'LoginScreen starts empty with no Face ID button, and auto-triggers Face ID when typing a saved phone',
+    'LoginScreen starts empty with centered Face ID button, and auto-triggers Face ID when typing a saved phone',
     (tester) async {
       tester.view.physicalSize = const Size(393, 852);
       tester.view.devicePixelRatio = 1.0;
@@ -206,11 +218,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Fields start completely empty and no Face ID button/text exists.
-      expect(find.text('الدخول بـ Face ID'), findsNothing);
+      // Fields start completely empty while the centered Face ID quick button is shown.
+      expect(find.text('use face id'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('biometricQuickLoginButton')),
-        findsNothing,
+        findsOneWidget,
       );
       final phoneField = tester.widget<TextFormField>(
         find.byType(TextFormField).at(0),
@@ -225,6 +237,72 @@ void main() {
       // Typing the saved 11-digit Egyptian phone automatically runs Face ID
       // and enters Home without redundant backend login.
       await tester.enterText(find.byType(TextFormField).at(0), '01098173500');
+      await tester.pumpAndSettle();
+
+      expect(bioClient.authCalls, 1);
+      expect(authRepo.loginCalls, 0);
+      expect(find.text('HOME_REACHED'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'tapping Face ID icon enters Home directly without typing phone or password',
+    (tester) async {
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final bioClient = _FakeBiometricClient();
+      final bioService = BiometricLockService(client: bioClient, isWeb: false);
+      final authRepo = _CountingAuthRepo();
+      final credStore = _InMemoryCredentialStore();
+      await credStore.saveCredential(
+        rawPhone: '01098173500',
+        password: 'SavedPassword123',
+      );
+
+      final router = GoRouter(
+        initialLocation: AppRoutes.loginPath,
+        routes: [
+          GoRoute(
+            path: AppRoutes.loginPath,
+            name: AppRoutes.login,
+            builder: (_, _) => const LoginScreen(),
+          ),
+          GoRoute(
+            path: AppRoutes.studentHomePath,
+            name: AppRoutes.studentHome,
+            builder: (_, _) => const Scaffold(body: Text('HOME_REACHED')),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authRepositoryProvider.overrideWithValue(authRepo),
+            sessionProvider.overrideWith(_FixedSessionController.new),
+            initialBiometricLockEnabledProvider.overrideWithValue(false),
+            biometricLockServiceProvider.overrideWithValue(bioService),
+            biometricCredentialStoreProvider.overrideWithValue(credStore),
+            dashboardSubjectsProvider.overrideWith(
+              (ref) => Stream.value(const <DashboardSubject>[]),
+            ),
+          ],
+          child: MaterialApp.router(
+            theme: AppTheme.light,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            routerConfig: router,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('biometricQuickLoginButton')),
+      );
       await tester.pumpAndSettle();
 
       expect(bioClient.authCalls, 1);

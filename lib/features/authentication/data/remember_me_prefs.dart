@@ -13,6 +13,10 @@ const String rememberMePrefsKey = 'remember_me';
 /// Prefix for per-account encrypted credentials in [FlutterSecureStorage].
 const String biometricCredentialKeyPrefix = 'biometric_cred_';
 
+/// Key storing the most recently enrolled/signed-in phone number for one-tap
+/// Face ID login without typing the phone number.
+const String biometricLastUsedPhoneKey = 'biometric_last_phone';
+
 const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
   aOptions: AndroidOptions(resetOnError: true),
   iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
@@ -70,6 +74,8 @@ class SavedAccountCredential {
 abstract interface class BiometricCredentialStore {
   Future<SavedAccountCredential?> readCredential(String rawPhone);
 
+  Future<SavedAccountCredential?> readLatestCredential();
+
   Future<void> saveCredential({
     required String rawPhone,
     required String password,
@@ -108,6 +114,43 @@ class SecureBiometricCredentialStore implements BiometricCredentialStore {
   }
 
   @override
+  Future<SavedAccountCredential?> readLatestCredential() async {
+    try {
+      final lastPhone = await storage.read(key: biometricLastUsedPhoneKey);
+      if (lastPhone != null && lastPhone.isNotEmpty) {
+        final direct = await readCredential(lastPhone);
+        if (direct != null &&
+            direct.biometricEnabled &&
+            direct.password.isNotEmpty) {
+          return direct;
+        }
+      }
+      final all = await storage.readAll();
+      for (final entry in all.entries) {
+        if (!entry.key.startsWith(biometricCredentialKeyPrefix)) continue;
+        final fallbackPhone =
+            entry.key.substring(biometricCredentialKeyPrefix.length);
+        final parsed = SavedAccountCredential.tryParse(
+          entry.value,
+          fallbackPhone: fallbackPhone,
+        );
+        if (parsed != null &&
+            parsed.biometricEnabled &&
+            parsed.password.isNotEmpty) {
+          await storage.write(
+            key: biometricLastUsedPhoneKey,
+            value: parsed.phoneNumber,
+          );
+          return parsed;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
   Future<void> saveCredential({
     required String rawPhone,
     required String password,
@@ -125,6 +168,12 @@ class SecureBiometricCredentialStore implements BiometricCredentialStore {
         key: biometricCredentialKey(normalized),
         value: jsonEncode(cred.toJson()),
       );
+      if (biometricEnabled) {
+        await storage.write(
+          key: biometricLastUsedPhoneKey,
+          value: normalized,
+        );
+      }
     } catch (_) {
       // Best-effort — login must never fail because of local keychain I/O.
     }
@@ -152,6 +201,10 @@ class SecureBiometricCredentialStore implements BiometricCredentialStore {
     if (!isValidEgyptianPhone(normalized)) return;
     try {
       await storage.delete(key: biometricCredentialKey(normalized));
+      final lastPhone = await storage.read(key: biometricLastUsedPhoneKey);
+      if (lastPhone == normalized) {
+        await storage.delete(key: biometricLastUsedPhoneKey);
+      }
     } catch (_) {}
   }
 }

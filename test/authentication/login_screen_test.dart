@@ -236,15 +236,26 @@ class _FakeBiometricClient implements BiometricAuthClient {
 
 class _InMemoryBiometricCredentialStore implements BiometricCredentialStore {
   final Map<String, SavedAccountCredential> credentials = {};
+  String? _lastPhone;
 
   @override
   Future<void> deleteCredential(String rawPhone) async {
-    credentials.remove(rawPhone.trim());
+    final phone = rawPhone.trim();
+    credentials.remove(phone);
+    if (_lastPhone == phone) _lastPhone = null;
   }
 
   @override
   Future<SavedAccountCredential?> readCredential(String rawPhone) async {
     return credentials[rawPhone.trim()];
+  }
+
+  @override
+  Future<SavedAccountCredential?> readLatestCredential() async {
+    if (_lastPhone != null && credentials[_lastPhone] != null) {
+      return credentials[_lastPhone];
+    }
+    return credentials.values.isEmpty ? null : credentials.values.first;
   }
 
   @override
@@ -259,6 +270,7 @@ class _InMemoryBiometricCredentialStore implements BiometricCredentialStore {
       password: password,
       biometricEnabled: biometricEnabled,
     );
+    if (biometricEnabled) _lastPhone = phone;
   }
 
   @override
@@ -740,7 +752,7 @@ void main() {
 
   group('Multi-account secure storage & automatic Face ID login', () {
     testWidgets(
-      'opens with completely empty phone & password fields and no Face ID button/text',
+      'opens with empty phone & password fields and centered use face id trigger between Remember me and Login',
       (tester) async {
         final store = _InMemoryBiometricCredentialStore();
         await store.saveCredential(
@@ -766,12 +778,89 @@ void main() {
         );
         expect(phoneField.controller!.text, isEmpty);
         expect(passwordField.controller!.text, isEmpty);
-        expect(find.textContaining('Face ID'), findsNothing);
-        expect(
-          find.byKey(const ValueKey('biometricQuickLoginButton')),
-          findsNothing,
+        expect(find.text('use face id'), findsOneWidget);
+        final faceIdFinder = find.byKey(
+          const ValueKey('biometricQuickLoginButton'),
         );
+        expect(faceIdFinder, findsOneWidget);
         expect(bioClient.authCalls, 0);
+
+        // Verify Face ID trigger sits centered between Remember me and Login.
+        final rememberRect = tester.getRect(find.text('Remember me'));
+        final loginRect = tester.getRect(
+          find.widgetWithText(ElevatedButton, 'Login'),
+        );
+        final faceIdRect = tester.getRect(faceIdFinder);
+        final midpointY = (rememberRect.bottom + loginRect.top) / 2;
+        expect(faceIdRect.top, greaterThan(rememberRect.bottom));
+        expect(faceIdRect.bottom, lessThan(loginRect.top));
+        expect((faceIdRect.center.dy - midpointY).abs(), lessThan(8.0));
+      },
+    );
+
+    testWidgets(
+      'tapping Face ID icon logs in automatically with saved account without typing anything',
+      (tester) async {
+        final store = _InMemoryBiometricCredentialStore();
+        await store.saveCredential(
+          rawPhone: '01006541018',
+          password: 'SavedPassword1',
+        );
+        final bioClient = _FakeBiometricClient()..nextResult = true;
+        final authRepo = _FakeAuthRepository(
+          onLogin: (phone, password) async => _student(),
+        );
+
+        await _pumpLogin(
+          tester,
+          authRepository: authRepo,
+          claims: _approvedClaims,
+          credentialStore: store,
+          biometricClient: bioClient,
+          biometricEnabled: false,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('biometricQuickLoginButton')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(bioClient.authCalls, 1);
+        expect(authRepo.loginCalls, 1);
+        expect(authRepo.lastPhone, '01006541018');
+        expect(authRepo.lastPassword, 'SavedPassword1');
+      },
+    );
+
+    testWidgets(
+      'tapping Face ID icon without any saved account prompts user to sign in once first',
+      (tester) async {
+        final store = _InMemoryBiometricCredentialStore();
+        final bioClient = _FakeBiometricClient()..nextResult = true;
+        final authRepo = _FakeAuthRepository();
+
+        await _pumpLogin(
+          tester,
+          authRepository: authRepo,
+          claims: null,
+          credentialStore: store,
+          biometricClient: bioClient,
+          biometricEnabled: false,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('biometricQuickLoginButton')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(bioClient.authCalls, 0);
+        expect(authRepo.loginCalls, 0);
+        expect(
+          find.text(
+            'سجّل الدخول برقم الهاتف وكلمة المرور أولاً لتفعيل الدخول السريع بـ Face ID.',
+          ),
+          findsOneWidget,
+        );
       },
     );
 
