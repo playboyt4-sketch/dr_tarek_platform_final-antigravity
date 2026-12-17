@@ -173,6 +173,15 @@ void main() {
         (Widget w) =>
             w is Icon && w.icon == Icons.close && w.size == 14,
       );
+      final DateTime now = DateTime.now();
+      const List<String> formattedMonths = <String>[
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sept', 'Oct', 'Nov', 'Dec',
+      ];
+      const List<String> shortMonths = <String>[
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ];
       // Date: pick then clear via X.
       await tester.tap(find.text('Select Date'));
       await tester.pumpAndSettle();
@@ -180,19 +189,25 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Save').last);
       await tester.pumpAndSettle();
-      expect(find.text('Sept 15, 2026'), findsOneWidget);
+      expect(
+        find.text('${formattedMonths[now.month - 1]} 15, ${now.year}'),
+        findsOneWidget,
+      );
       expect(clearIcons, findsOneWidget);
       await tester.tap(clearIcons);
       await tester.pumpAndSettle();
       expect(find.text('Select Date'), findsOneWidget);
       // The picker must not have opened from the X tap.
-      expect(find.text('Sep'), findsNothing);
+      expect(find.text(shortMonths[now.month - 1]), findsNothing);
       // Time: pick then clear via X.
       await tester.tap(find.text('Select Time'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Save').last);
       await tester.pumpAndSettle();
-      expect(find.text('09:00 AM'), findsOneWidget);
+      expect(
+        find.textContaining(RegExp(r'^\d{2}:\d{2} (AM|PM)$')),
+        findsOneWidget,
+      );
       expect(clearIcons, findsOneWidget);
       await tester.tap(clearIcons);
       await tester.pumpAndSettle();

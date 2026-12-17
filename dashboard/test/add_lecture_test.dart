@@ -31,6 +31,13 @@ class FakeLectureController implements SubjectDetailsController {
   Future<void> deleteSubject(String subjectId) async {}
 
   @override
+  Future<void> setLectureVisible(
+    SubjectLecture lecture,
+    bool visible, {
+    String? actorId,
+  }) async {}
+
+  @override
   Future<String> createLectureFull({
     required String subjectId,
     required SubjectContentTab tab,
@@ -314,9 +321,14 @@ void main() {
       expect(fake.created.single['displayOrder'], 0);
     });
 
-    testWidgets('4/5. date picker selects a day and Save returns it',
+    testWidgets('4/5. date picker opens on current month/year, selects a day, and Save returns it',
         (WidgetTester tester) async {
       final FakeLectureController fake = FakeLectureController();
+      final DateTime now = DateTime.now();
+      const List<String> formattedMonths = <String>[
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sept', 'Oct', 'Nov', 'Dec',
+      ];
       await _pumpForm(tester, fake);
       await tester.tap(find.text('Select Date'));
       await tester.pumpAndSettle();
@@ -326,13 +338,14 @@ void main() {
       await tester.tap(find.text('15').first);
       await tester.pumpAndSettle();
       expect(find.text('Select Date'), findsOneWidget);
-      // Save passes the date back; the field shows the mandated format.
-      // Two 'Save' texts exist while the picker is open (form + picker);
-      // the picker lives in the overlay route above, so its Save is last.
+      // Save passes the date back; the field shows today's month/year + day 15.
       await tester.tap(find.text('Save').last);
       await tester.pumpAndSettle();
       expect(find.text('Select Date'), findsNothing);
-      expect(find.text('Sept 15, 2026'), findsOneWidget);
+      expect(
+        find.text('${formattedMonths[now.month - 1]} 15, ${now.year}'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('date cancel preserves the previous value',
@@ -349,49 +362,60 @@ void main() {
     testWidgets('calendar header navigates months and years',
         (WidgetTester tester) async {
       final FakeLectureController fake = FakeLectureController();
+      final DateTime now = DateTime.now();
+      const List<String> shortMonths = <String>[
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ];
+      final String curMonthLabel = shortMonths[now.month - 1];
+      final String nextMonthLabel = shortMonths[now.month % 12];
+      final int nextMonthYear = now.month == 12 ? now.year + 1 : now.year;
+      final String prevMonthLabel = shortMonths[(now.month - 2 + 12) % 12];
+      final int prevMonthYear = now.month == 1 ? now.year - 1 : now.year;
+      final String targetYear = '${now.year + 2}';
+
       await _pumpForm(tester, fake);
       await tester.tap(find.text('Select Date'));
       await tester.pumpAndSettle();
-      // Interactive header: chevrons around month + year selectors.
+      // Interactive header starts on the live current month + year.
       expect(find.byIcon(Icons.chevron_left), findsOneWidget);
       expect(find.byIcon(Icons.chevron_right), findsOneWidget);
-      expect(find.text('Sep'), findsOneWidget);
-      expect(find.text('2026'), findsOneWidget);
-      // Next month -> Oct 2026.
+      expect(find.text(curMonthLabel), findsOneWidget);
+      expect(find.text('${now.year}'), findsOneWidget);
+      // Next month wraps cleanly across year boundary.
       await tester.tap(find.byIcon(Icons.chevron_right));
       await tester.pumpAndSettle();
-      expect(find.text('Oct'), findsOneWidget);
-      expect(find.text('2026'), findsOneWidget);
-      // Back twice -> Aug 2026.
+      expect(find.text(nextMonthLabel), findsOneWidget);
+      expect(find.text('$nextMonthYear'), findsOneWidget);
+      // Back twice -> previous month relative to today.
       await tester.tap(find.byIcon(Icons.chevron_left));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.chevron_left));
       await tester.pumpAndSettle();
-      expect(find.text('Aug'), findsOneWidget);
-      // Month dropdown jumps straight to Jan.
-      await tester.tap(find.text('Aug'));
+      expect(find.text(prevMonthLabel), findsOneWidget);
+      expect(find.text('$prevMonthYear'), findsOneWidget);
+      // Month dropdown jumps straight to Feb (never collides with Jan).
+      await tester.tap(find.text(prevMonthLabel));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Jan'));
+      await tester.tap(find.text('Feb'));
+      await tester.pumpAndSettle();
+      expect(find.text('Feb'), findsOneWidget);
+      // Year dropdown jumps straight to targetYear, then back to Jan of prev year.
+      await tester.tap(find.text('$prevMonthYear'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(targetYear));
+      await tester.pumpAndSettle();
+      expect(find.text(targetYear), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.chevron_left));
       await tester.pumpAndSettle();
       expect(find.text('Jan'), findsOneWidget);
-      // Year dropdown jumps straight to 2028.
-      await tester.tap(find.text('2026'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('2028'));
-      await tester.pumpAndSettle();
-      expect(find.text('2028'), findsOneWidget);
-      // Wrapping back from Jan 2028 lands on Dec 2027.
-      await tester.tap(find.byIcon(Icons.chevron_left));
-      await tester.pumpAndSettle();
-      expect(find.text('Dec'), findsOneWidget);
-      expect(find.text('2027'), findsOneWidget);
       // Save returns the navigated date.
       await tester.tap(find.text('Save').last);
       await tester.pumpAndSettle();
       expect(find.text('Select Date'), findsNothing);
     });
 
-    testWidgets('6/7. time picker opens and Set returns the time',
+    testWidgets('6/7. time picker opens on live current time and Set returns it',
         (WidgetTester tester) async {
       final FakeLectureController fake = FakeLectureController();
       await _pumpForm(tester, fake);
@@ -403,7 +427,10 @@ void main() {
       await tester.tap(find.text('Save').last);
       await tester.pumpAndSettle();
       expect(find.text('Select Time'), findsNothing);
-      expect(find.text('09:00 AM'), findsOneWidget);
+      expect(
+        find.textContaining(RegExp(r'^\d{2}:\d{2} (AM|PM)$')),
+        findsOneWidget,
+      );
     });
 
     testWidgets('time cancel preserves the previous value',
@@ -431,6 +458,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Save').last);
       await tester.pumpAndSettle();
+      final Finder timeFinder = find.textContaining(
+        RegExp(r'^\d{2}:\d{2} (AM|PM)$'),
+      );
+      expect(timeFinder, findsOneWidget);
+      final String pickedTimeText =
+          tester.widget<Text>(timeFinder).data!;
       // Reopen date, pick another day: time text must not change.
       await tester.tap(find.textContaining('15'));
       await tester.pumpAndSettle();
@@ -438,13 +471,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Save').last);
       await tester.pumpAndSettle();
-      expect(find.text('09:00 AM'), findsOneWidget);
+      expect(find.text(pickedTimeText), findsOneWidget);
       // Reopen time shows the current selection (Set keeps it).
-      await tester.tap(find.text('09:00 AM'));
+      await tester.tap(find.text(pickedTimeText));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Save').last);
       await tester.pumpAndSettle();
-      expect(find.text('09:00 AM'), findsOneWidget);
+      expect(find.text(pickedTimeText), findsOneWidget);
     });
 
     testWidgets('9/11. bottom Save publishes immediately when no date is picked; Publish Now also publishes',
@@ -506,10 +539,37 @@ void main() {
       expect(payload['publishNow'], isFalse);
       final DateTime? scheduled =
           payload['publishDateTime'] as DateTime?;
+      final DateTime now = DateTime.now();
       expect(scheduled, isNotNull);
-      expect(scheduled!.day, 15);
-      expect(scheduled.hour, 9);
-      expect(scheduled.minute, 0);
+      expect(scheduled!.year, now.year);
+      expect(scheduled.month, now.month);
+      expect(scheduled.day, 15);
+    });
+
+    testWidgets('picking only Select Time schedules for today at that time',
+        (WidgetTester tester) async {
+      final FakeLectureController fake = FakeLectureController();
+      await _pumpForm(tester, fake);
+      await _fillName(tester, 'Physics Today');
+      await _fillOrder(tester, '2');
+      await _stageVideoResource(tester);
+      await tester.tap(find.text('Select Time'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save').last);
+      await tester.pumpAndSettle();
+      final Finder saveButton = find.text('Save').last;
+      await tester.ensureVisible(saveButton);
+      await tester.pumpAndSettle();
+      await tester.tap(saveButton);
+      await tester.pumpAndSettle();
+      final Map<String, Object?> payload = fake.created.single;
+      expect(payload['publishNow'], isFalse);
+      final DateTime? scheduled = payload['publishDateTime'] as DateTime?;
+      final DateTime now = DateTime.now();
+      expect(scheduled, isNotNull);
+      expect(scheduled!.year, now.year);
+      expect(scheduled.month, now.month);
+      expect(scheduled.day, now.day);
     });
 
     testWidgets('12. guest toggle defaults OFF and enables Available Minutes when turned ON',

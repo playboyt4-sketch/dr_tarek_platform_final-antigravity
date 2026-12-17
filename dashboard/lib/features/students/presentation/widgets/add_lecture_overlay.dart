@@ -779,7 +779,7 @@ class _AddLectureOverlayState extends ConsumerState<AddLectureOverlay> {
     final picked = await showDialog<DateTime>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.25),
-      builder: (ctx) => const _CustomCalendarDialog(),
+      builder: (ctx) => _CustomCalendarDialog(initialDate: _publishDate),
     );
     if (picked != null && mounted) {
       setState(() {
@@ -1237,15 +1237,17 @@ class _AddLectureOverlayState extends ConsumerState<AddLectureOverlay> {
     return out;
   }
 
-  /// Builds the scheduled publish moment from the picked date + time
-  /// (midnight when no time was picked). Null when no date was picked.
+  /// Builds the scheduled publish moment from the picked date + time.
+  /// If only a time is picked, schedules for today at that time; if only a
+  /// date is picked, defaults to midnight (00:00). Null when neither is set.
   DateTime? _scheduledDateTime() {
-    if (_publishDate == null) return null;
+    if (_publishDate == null && _publishTime == null) return null;
+    final DateTime date = _publishDate ?? DateTime.now();
     final TimeOfDay time = _publishTime ?? const TimeOfDay(hour: 0, minute: 0);
     return DateTime(
-      _publishDate!.year,
-      _publishDate!.month,
-      _publishDate!.day,
+      date.year,
+      date.month,
+      date.day,
       time.hour,
       time.minute,
     );
@@ -3734,7 +3736,9 @@ Widget _buildResourceModal({
 /// Dialog 6: Calendar Dialog (Exact Figma 318px)
 /// ===========================================================================
 class _CustomCalendarDialog extends StatefulWidget {
-  const _CustomCalendarDialog();
+  final DateTime? initialDate;
+
+  const _CustomCalendarDialog({this.initialDate});
 
   @override
   State<_CustomCalendarDialog> createState() => _CustomCalendarDialogState();
@@ -3745,12 +3749,27 @@ class _CustomCalendarDialogState extends State<_CustomCalendarDialog> {
     'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
-  static final List<int> _years =
-      List<int>.generate(9, (int i) => 2024 + i);
 
-  int _viewYear = 2026;
-  int _viewMonth = 9;
-  int _selectedDay = 9;
+  late int _viewYear;
+  late int _viewMonth;
+  late int _selectedDay;
+
+  @override
+  void initState() {
+    super.initState();
+    final DateTime initial = widget.initialDate ?? DateTime.now();
+    _viewYear = initial.year;
+    _viewMonth = initial.month;
+    _selectedDay = initial.day;
+  }
+
+  List<int> get _years {
+    final int currentYear = DateTime.now().year;
+    final int start = currentYear < 2024 ? currentYear : 2024;
+    final int maxTarget =
+        (currentYear + 10) > (_viewYear + 2) ? (currentYear + 10) : (_viewYear + 2);
+    return List<int>.generate(maxTarget - start + 1, (int i) => start + i);
+  }
 
   final GlobalKey _monthKey = GlobalKey();
   final GlobalKey _yearKey = GlobalKey();
@@ -3989,6 +4008,10 @@ class _CustomCalendarDialogState extends State<_CustomCalendarDialog> {
                     // Next month's head days (display only).
                     return _adjacentDay('${day - daysCount}');
                   }
+                  final DateTime now = DateTime.now();
+                  final isToday = _viewYear == now.year &&
+                      _viewMonth == now.month &&
+                      day == now.day;
                   final isSelected = day == _selectedDay;
                   return GestureDetector(
                     // Day tap selects (highlights); Save confirms.
@@ -4000,6 +4023,13 @@ class _CustomCalendarDialogState extends State<_CustomCalendarDialog> {
                       decoration: isSelected
                           ? BoxDecoration(
                               color: const Color(0xFF2C2C2C),
+                              borderRadius: BorderRadius.circular(8),
+                            )
+                          : isToday
+                          ? BoxDecoration(
+                              border: Border.all(
+                                color: const Color(0xFF9CA3AF),
+                              ),
                               borderRadius: BorderRadius.circular(8),
                             )
                           : null,
@@ -4097,7 +4127,7 @@ class _CustomTimePickerWheelsDialogState extends State<_CustomTimePickerWheelsDi
   @override
   void initState() {
     super.initState();
-    final TimeOfDay initial = widget.initial ?? const TimeOfDay(hour: 9, minute: 0);
+    final TimeOfDay initial = widget.initial ?? TimeOfDay.now();
     _hour = initial.hourOfPeriod == 0 ? 12 : initial.hourOfPeriod;
     _minute = initial.minute;
     _isAm = initial.period == DayPeriod.am;

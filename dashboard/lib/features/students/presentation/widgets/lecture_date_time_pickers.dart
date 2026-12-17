@@ -282,6 +282,12 @@ Future<LectureTime?> showLectureTimePicker({
   LectureTime? initialTime,
   required Color gradeColor,
 }) {
+  final TimeOfDay now = TimeOfDay.now();
+  final LectureTime fallback = LectureTime(
+    hour: now.hourOfPeriod == 0 ? 12 : now.hourOfPeriod,
+    minute: now.minute,
+    isAm: now.period == DayPeriod.am,
+  );
   return showDialog<LectureTime>(
     context: context,
     barrierDismissible: true,
@@ -291,8 +297,7 @@ Future<LectureTime?> showLectureTimePicker({
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
         child: _WheelTimePicker(
-          initialTime: initialTime ??
-              const LectureTime(hour: 9, minute: 0, isAm: true),
+          initialTime: initialTime ?? fallback,
           gradeColor: gradeColor,
         ),
       ),

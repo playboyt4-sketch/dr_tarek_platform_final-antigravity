@@ -80,6 +80,13 @@ class FakeOnlineLectureController implements SubjectDetailsController {
   Future<void> deleteSubject(String subjectId) async {}
 
   @override
+  Future<void> setLectureVisible(
+    SubjectLecture lecture,
+    bool visible, {
+    String? actorId,
+  }) async {}
+
+  @override
   Future<String> createLectureFull({
     required String subjectId,
     required SubjectContentTab tab,
