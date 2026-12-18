@@ -660,5 +660,29 @@ void main() {
         expect(doc.data()?['status'], 'published');
       },
     );
+
+    testWidgets(
+      'add button label updates dynamically per selected content tab',
+      (WidgetTester tester) async {
+        await pumpScreen(tester);
+
+        expect(find.text('Add Lecture'), findsOneWidget);
+
+        await tester.tap(find.text('Revisions'));
+        await tester.pumpAndSettle();
+        expect(find.text('Add Revision'), findsOneWidget);
+        expect(find.text('Add Lecture'), findsNothing);
+
+        await tester.tap(find.text('Final'));
+        await tester.pumpAndSettle();
+        expect(find.text('Add Final'), findsOneWidget);
+        expect(find.text('Add Revision'), findsNothing);
+
+        await tester.tap(find.text('Online'));
+        await tester.pumpAndSettle();
+        expect(find.text('Add Online'), findsOneWidget);
+        expect(find.text('Add Final'), findsNothing);
+      },
+    );
   });
 }

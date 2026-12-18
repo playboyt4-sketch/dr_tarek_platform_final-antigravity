@@ -230,8 +230,20 @@ Future<void> _pumpScreen(
   await tester.pumpAndSettle();
 }
 
-Future<void> _openAddLecture(WidgetTester tester) async {
-  final Finder button = find.text('Add Lecture').last;
+Future<void> _openAddLecture(
+  WidgetTester tester, [
+  SubjectContentTab? expectedTab,
+]) async {
+  final Finder button = expectedTab != null
+      ? find.text(expectedTab.addButtonLabel).last
+      : find
+            .byWidgetPredicate(
+              (Widget w) =>
+                  w is Text &&
+                  SubjectContentTab.values
+                      .any((SubjectContentTab t) => t.addButtonLabel == w.data),
+            )
+            .last;
   await tester.ensureVisible(button);
   await tester.pumpAndSettle();
   await tester.tap(button);
@@ -262,11 +274,14 @@ Future<void> _saveLectureFromTab(
   String? tabLabel,
   String name,
 ) async {
+  SubjectContentTab expectedTab = SubjectContentTab.lectures;
   if (tabLabel != null) {
+    expectedTab = SubjectContentTab.values
+        .firstWhere((SubjectContentTab t) => t.label == tabLabel);
     await tester.tap(find.text(tabLabel));
     await tester.pumpAndSettle();
   }
-  await _openAddLecture(tester);
+  await _openAddLecture(tester, expectedTab);
   await tester.enterText(find.byType(TextField).at(0), name);
   await tester.pumpAndSettle();
   final Finder save = find.text('Save').last;

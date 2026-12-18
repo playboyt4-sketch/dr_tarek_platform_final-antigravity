@@ -152,7 +152,7 @@ class _SubjectDetailsScreenState extends ConsumerState<SubjectDetailsScreen> {
                           _openEditSubject(context, detailsAsync.value),
                     ),
                     GradeCapsuleButton(
-                      label: 'Add Lecture',
+                      label: _tab.addButtonLabel,
                       gradeColor: _accent,
                       textColor: Colors.white,
                       width: 130,

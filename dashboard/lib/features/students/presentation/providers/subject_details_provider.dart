@@ -403,10 +403,10 @@ class NewLectureResource {
 
 /// Content tabs of the Subject Details page.
 enum SubjectContentTab {
-  lectures('Lectures', 'Lecture Name', 'No lectures yet.'),
-  revisions('Revisions', 'Revision Name', 'No revisions yet.'),
-  finalTab('Final', 'Final Name', 'No final yet.'),
-  online('Online', 'Online Name', 'No online sessions yet.');
+  lectures('Lectures', 'Lecture Name', 'No lectures yet.', 'Add Lecture'),
+  revisions('Revisions', 'Revision Name', 'No revisions yet.', 'Add Revision'),
+  finalTab('Final', 'Final Name', 'No final yet.', 'Add Final'),
+  online('Online', 'Online Name', 'No online sessions yet.', 'Add Online');
 
   final String label;
 
@@ -418,7 +418,15 @@ enum SubjectContentTab {
   /// exactly like [contentNameLabel]; layout and style are unchanged.
   final String emptyStateLabel;
 
-  const SubjectContentTab(this.label, this.contentNameLabel, this.emptyStateLabel);
+  /// Primary add-button label shown above the content tabs.
+  final String addButtonLabel;
+
+  const SubjectContentTab(
+    this.label,
+    this.contentNameLabel,
+    this.emptyStateLabel,
+    this.addButtonLabel,
+  );
 }
 
 /// Section keys shown under each tab. System tabs use ONLY the canonical
