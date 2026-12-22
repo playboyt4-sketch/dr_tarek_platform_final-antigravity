@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -426,7 +429,7 @@ class _LecturesTable extends ConsumerWidget {
         border: Border.all(color: const Color(0xFFE5E7EB)),
       ),
       child: ResponsiveHorizontalTable(
-        minTableWidth: 800,
+        minTableWidth: 896,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -462,7 +465,7 @@ class _LecturesTable extends ConsumerWidget {
                       ),
                     ),
                     const SizedBox(
-                      width: 100,
+                      width: 196,
                       child: Text(
                         'Status',
                         textAlign: TextAlign.center,
@@ -590,7 +593,7 @@ class _LecturesTable extends ConsumerWidget {
                               ),
                             ),
                             SizedBox(
-                              width: 100,
+                              width: 196,
                               child: Center(
                                 child: _LectureStatusPill(lecture: lecture),
                               ),
@@ -721,24 +724,129 @@ class _LecturesTable extends ConsumerWidget {
   }
 }
 
+/// Formats the remaining duration before a scheduled [publishDate] in clear
+/// Arabic (minutes, hours, or days + hours). Returns `null` when due/past.
+String? formatScheduledRemaining(DateTime publishDate, {DateTime? now}) {
+  final DateTime current = now ?? DateTime.now();
+  final Duration diff = publishDate.difference(current);
+  if (!diff.isNegative && diff > Duration.zero) {
+    String hourLabel(int hours) {
+      if (hours == 1) return 'ساعة';
+      if (hours == 2) return 'ساعتين';
+      if (hours >= 3 && hours <= 10) return '$hours ساعات';
+      return '$hours ساعة';
+    }
+
+    String dayLabel(int days) {
+      if (days == 1) return 'يوم';
+      if (days == 2) return 'يومين';
+      if (days >= 3 && days <= 10) return '$days أيام';
+      return '$days يوم';
+    }
+
+    final int totalMinutes = diff.inMinutes;
+    if (totalMinutes < 1) return 'باقي أقل من دقيقة';
+    if (totalMinutes < 60) {
+      if (totalMinutes == 1) return 'باقي دقيقة';
+      if (totalMinutes == 2) return 'باقي دقيقتين';
+      if (totalMinutes <= 10) return 'باقي $totalMinutes دقائق';
+      return 'باقي $totalMinutes دقيقة';
+    }
+
+    final int totalHours = diff.inHours;
+    final int remMinutes = totalMinutes % 60;
+    if (totalHours < 48) {
+      if (totalHours < 10 && remMinutes > 0) {
+        return 'باقي ${hourLabel(totalHours)} و $remMinutes د';
+      }
+      return 'باقي ${hourLabel(totalHours)}';
+    }
+
+    final int days = diff.inDays;
+    final int remHours = totalHours % 24;
+    if (remHours > 0) {
+      return 'باقي ${dayLabel(days)} و ${hourLabel(remHours)}';
+    }
+    return 'باقي ${dayLabel(days)}';
+  }
+  return null;
+}
+
+String _formatScheduledTimestamp(DateTime dateTime) {
+  final DateTime local = dateTime.toLocal();
+  final int hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+  final String hh = hour12.toString().padLeft(2, '0');
+  final String mm = local.minute.toString().padLeft(2, '0');
+  final String period = local.hour >= 12 ? 'PM' : 'AM';
+  return '${local.day}/${local.month}/${local.year} — $hh:$mm $period';
+}
+
 /// Student-visibility status pill for one lecture row.
 ///
 /// - `published` → منشور (green): live in the student app now.
-/// - draft with a future `publish_date` → مجدول (blue): auto-publishes
-///   via `autoPublishDueLectures`, hidden until then.
+/// - draft with a future `publish_date` → مجدول (blue) + remaining time.
 /// - plain draft → مسودة (amber): hidden until someone publishes it.
-class _LectureStatusPill extends StatelessWidget {
+class _LectureStatusPill extends StatefulWidget {
   final SubjectLecture lecture;
 
   const _LectureStatusPill({required this.lecture});
 
   @override
+  State<_LectureStatusPill> createState() => _LectureStatusPillState();
+}
+
+class _LectureStatusPillState extends State<_LectureStatusPill> {
+  Timer? _ticker;
+
+  bool get _isScheduled {
+    final SubjectLecture lecture = widget.lecture;
+    return !lecture.isPublished &&
+        lecture.publishDate != null &&
+        lecture.publishDate!.isAfter(DateTime.now());
+  }
+
+  void _syncTicker() {
+    if (!kIsWeb) return;
+    if (_isScheduled) {
+      _ticker ??= Timer.periodic(const Duration(minutes: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _ticker?.cancel();
+      _ticker = null;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LectureStatusPill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncTicker();
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final SubjectLecture lecture = widget.lecture;
+    final DateTime now = DateTime.now();
     final bool hiddenPublished = lecture.isPublished && !lecture.isVisible;
     final bool scheduled =
         !lecture.isPublished &&
         lecture.publishDate != null &&
-        lecture.publishDate!.isAfter(DateTime.now());
+        lecture.publishDate!.isAfter(now);
+    final String? remainingText = scheduled
+        ? formatScheduledRemaining(lecture.publishDate!, now: now)
+        : null;
     final String label = hiddenPublished
         ? 'مخفي'
         : lecture.isPublished
@@ -760,30 +868,55 @@ class _LectureStatusPill extends StatelessWidget {
         : scheduled
         ? const Color(0xFFDBEAFE)
         : const Color(0xFFFEF3C7);
+    final Widget pill = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(100),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontFamily: 'Google Sans Flex',
+          fontWeight: FontWeight.w700,
+          fontSize: 12,
+          color: foreground,
+        ),
+      ),
+    );
     return Tooltip(
       message: hiddenPublished
           ? 'منشورة على الداشبورد لكنها مخفية عن الطلاب'
           : lecture.isPublished
           ? 'ظاهرة للطلاب في التطبيق'
           : scheduled
-          ? 'مجدولة للنشر — مخفية حتى موعدها'
+          ? 'مجدولة للنشر في ${_formatScheduledTimestamp(lecture.publishDate!)}'
           : 'مسودة — مخفية عن الطلاب حتى النشر',
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(100),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontFamily: 'Google Sans Flex',
-            fontWeight: FontWeight.w700,
-            fontSize: 12,
-            color: foreground,
-          ),
-        ),
-      ),
+      child: remainingText == null
+          ? pill
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                pill,
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Directionality(
+                    textDirection: TextDirection.rtl,
+                    child: Text(
+                      remainingText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'Google Sans Flex',
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                        color: Color(0xFF1D4ED8),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 }

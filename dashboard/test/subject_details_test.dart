@@ -684,5 +684,93 @@ void main() {
         expect(find.text('Add Final'), findsNothing);
       },
     );
+
+    test('formatScheduledRemaining formats minutes, hours, and days cleanly', () {
+      final DateTime now = DateTime(2026, 12, 22, 10, 0);
+      expect(
+        formatScheduledRemaining(DateTime(2026, 12, 22, 9, 59), now: now),
+        isNull,
+      );
+      expect(
+        formatScheduledRemaining(DateTime(2026, 12, 22, 10, 0, 30), now: now),
+        'باقي أقل من دقيقة',
+      );
+      expect(
+        formatScheduledRemaining(DateTime(2026, 12, 22, 10, 45), now: now),
+        'باقي 45 دقيقة',
+      );
+      expect(
+        formatScheduledRemaining(DateTime(2026, 12, 22, 15, 20), now: now),
+        'باقي 5 ساعات و 20 د',
+      );
+      expect(
+        formatScheduledRemaining(DateTime(2026, 12, 23, 0, 0), now: now),
+        'باقي 14 ساعة',
+      );
+      expect(
+        formatScheduledRemaining(DateTime(2026, 12, 24, 13, 0), now: now),
+        'باقي يومين و 3 ساعات',
+      );
+    });
+
+    testWidgets(
+      'scheduled lecture renders remaining hours beside مجدول pill',
+      (WidgetTester tester) async {
+        final DateTime scheduledAt = DateTime.now().add(
+          const Duration(hours: 5, minutes: 30),
+        );
+        final SubjectLecture scheduledLecture = SubjectLecture(
+          id: 'lec-sched',
+          title: 'final 04',
+          displayOrder: 4,
+          status: 'draft',
+          publishDate: scheduledAt,
+        );
+
+        tester.view.physicalSize = const Size(1440, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              subjectDetailsProvider('sub-1').overrideWith(
+                (ref) => Stream.value(
+                  const SubjectDetails(
+                    id: 'sub-1',
+                    title: 'مالية متقدمة',
+                    isVisible: true,
+                  ),
+                ),
+              ),
+              for (final SubjectContentTab tab in SubjectContentTab.values)
+                tabLecturesProvider((subjectId: 'sub-1', tab: tab)).overrideWith(
+                  (ref) => Stream.value(
+                    tab == SubjectContentTab.finalTab
+                        ? <SubjectLecture>[scheduledLecture]
+                        : const <SubjectLecture>[],
+                  ),
+                ),
+            ],
+            child: const MaterialApp(
+              home: Scaffold(
+                body: SubjectDetailsScreen(
+                  gradeKey: 'grade_one',
+                  subjectId: 'sub-1',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Final'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('مجدول'), findsOneWidget);
+        expect(find.textContaining('باقي 5 ساعات'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
