@@ -910,6 +910,7 @@ class _AddLectureOverlayState extends ConsumerState<AddLectureOverlay> {
           initialName: initial?.title ?? '',
           initialOrder: orderHint,
           initialFileName: initial?.fileName,
+          initialUrl: initial?.url ?? '',
         ),
       );
     } else if (type == 'Attachment') {
@@ -2812,7 +2813,6 @@ class _AddPdfDialogState extends State<_AddPdfDialog> {
   String? _pickedPdfName;
   Uint8List? _pickedPdfBytes;
   int _pickedPdfSize = 0;
-  bool _uploading = false;
   String? _fileError;
 
   /// In-memory PDF bytes for the backend storage upload
@@ -2847,43 +2847,21 @@ class _AddPdfDialogState extends State<_AddPdfDialog> {
     return base;
   }
 
+  /// Stages the picked PDF bytes in memory (matching [_AddAttachmentDialog]);
+  /// the single authoritative upload to `lecture_resources/{lectureId}/{id}`
+  /// runs once when the doctor saves the lecture.
   Future<void> _acceptPdf(DroppedFileData file) async {
+    if (!mounted) return;
     setState(() {
-      _uploading = true;
+      _pickedPdfName = file.name;
+      _pickedPdfBytes = file.bytes;
+      _pickedPdfSize = file.sizeBytes;
       _fileError = null;
+      if (_name.text.trim().isEmpty) {
+        final String suggestion = _sanitizedBaseName(file.name);
+        if (suggestion.isNotEmpty) _name.text = suggestion;
+      }
     });
-    try {
-      // Auto-upload to Firebase Storage so the URL field is populated.
-      String? uploadedUrl;
-      try {
-        uploadedUrl = await uploadDashboardFileToStorage(
-          folder: 'lectures/pdfs',
-          file: file,
-          contentType: 'application/pdf',
-        );
-      } catch (_) {}
-
-      if (!mounted) return;
-      setState(() {
-        _pickedPdfName = file.name;
-        _pickedPdfBytes = file.bytes;
-        _pickedPdfSize = file.sizeBytes;
-        _uploading = false;
-        if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
-          _url.text = uploadedUrl;
-        }
-        if (_name.text.trim().isEmpty) {
-          final String suggestion = _sanitizedBaseName(file.name);
-          if (suggestion.isNotEmpty) _name.text = suggestion;
-        }
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _uploading = false;
-        _fileError = 'Could not process the selected PDF. Please try again.';
-      });
-    }
   }
 
   void _clearPicked() {
@@ -2897,7 +2875,6 @@ class _AddPdfDialogState extends State<_AddPdfDialog> {
   }
 
   void _handleSave() {
-    if (_uploading) return;
     if (!_hasFile && _url.text.trim().isEmpty) {
       setState(() => _fileError = 'Please select a PDF file or enter a PDF URL first');
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3000,7 +2977,6 @@ class _AddPdfDialogState extends State<_AddPdfDialog> {
                             maxBytes: kMaxPdfUploadBytes,
                             accentColor: const Color(0xFF111827),
                             compact: true,
-                            isUploading: _uploading,
                             idleTitle:
                                 'اسحب وأفلت ملف الـ PDF هنا أو اضغط للاختيار',
                             dragOverTitle: 'أفلت الملف هنا للرفع',
@@ -3021,16 +2997,14 @@ class _AddPdfDialogState extends State<_AddPdfDialog> {
                     ),
                     const SizedBox(height: 20),
                     InkWell(
-                      onTap: _uploading ? null : _handleSave,
+                      onTap: _handleSave,
                       borderRadius: BorderRadius.circular(9999),
                       child: Container(
                         width: 124,
                         height: 34,
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
-                            color: _uploading
-                                ? const Color(0xFF9CA3AF)
-                                : Colors.black,
+                            color: Colors.black,
                             borderRadius: BorderRadius.circular(9999)),
                         child: const Text('Save',
                             style: TextStyle(

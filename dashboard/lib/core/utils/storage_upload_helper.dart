@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_storage/firebase_storage.dart';
 
 import '../widgets/web_file_drop.dart';
@@ -35,19 +37,34 @@ Future<String> uploadDashboardFileToStorage({
   required DroppedFileData file,
   String? contentType,
 }) async {
-  final String safeName = file.name.trim().replaceAll(
-    RegExp(r'[^a-zA-Z0-9._-]'),
-    '_',
-  );
-  final String storagePath =
-      '$folder/${DateTime.now().millisecondsSinceEpoch}_$safeName';
-  final Reference storageRef =
-      FirebaseStorage.instance.ref().child(storagePath);
+  final String rawName = file.name.trim();
+  final int dot = rawName.lastIndexOf('.');
+  final String ext = dot > 0 ? rawName.substring(dot).toLowerCase() : '';
+  final String base = (dot > 0 ? rawName.substring(0, dot) : rawName)
+      .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')
+      .replaceAll(RegExp(r'_+'), '_')
+      .replaceAll(RegExp(r'^_|_$'), '');
   final String resolvedType =
       contentType ?? inferDashboardMimeType(file.name);
-  await storageRef.putData(
+  final String safeName =
+      '${base.isEmpty ? 'file' : base}${ext.isEmpty ? (resolvedType == 'application/pdf' ? '.pdf' : '') : ext}';
+  final String storagePath =
+      '$folder/${DateTime.now().millisecondsSinceEpoch}_$safeName';
+  final FirebaseStorage storage = FirebaseStorage.instance;
+  try {
+    storage.setMaxUploadRetryTime(const Duration(seconds: 25));
+    storage.setMaxOperationRetryTime(const Duration(seconds: 25));
+  } catch (_) {}
+  final Reference storageRef = storage.ref().child(storagePath);
+  final UploadTask task = storageRef.putData(
     file.bytes,
     SettableMetadata(contentType: resolvedType),
   );
-  return storageRef.getDownloadURL();
+  try {
+    await task.timeout(const Duration(seconds: 90));
+  } on TimeoutException {
+    unawaited(task.cancel().catchError((_) => false));
+    rethrow;
+  }
+  return storageRef.getDownloadURL().timeout(const Duration(seconds: 25));
 }

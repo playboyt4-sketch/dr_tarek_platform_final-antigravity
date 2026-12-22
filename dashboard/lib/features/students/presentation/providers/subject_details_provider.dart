@@ -850,16 +850,45 @@ class SubjectDetailsController {
     required String resourceId,
   }) async {
     if (bytes.lengthInBytes > 50 * 1024 * 1024) {
-      throw DecisionFailure('The file is larger than the 50 MB limit.');
+      throw DecisionFailure('حجم الملف يتجاوز الحد الأقصى المسموح (50MB).');
     }
+    final String rawName = fileName.trim();
+    final int dot = rawName.lastIndexOf('.');
+    final String ext = dot > 0 ? rawName.substring(dot).toLowerCase() : '';
+    final String base = (dot > 0 ? rawName.substring(0, dot) : rawName)
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^_|_$'), '');
     final String safeName =
-        fileName.trim().isEmpty ? 'file' : fileName.trim();
+        '${base.isEmpty ? 'document' : base}${ext.isEmpty ? (contentType == 'application/pdf' ? '.pdf' : '') : ext}';
     final String storagePath =
         'lecture_resources/$lectureId/$resourceId/$safeName';
-    await FirebaseStorage.instance
+    final FirebaseStorage storage = FirebaseStorage.instance;
+    try {
+      storage.setMaxUploadRetryTime(const Duration(seconds: 25));
+      storage.setMaxOperationRetryTime(const Duration(seconds: 25));
+    } catch (_) {}
+    final UploadTask task = storage
         .ref(storagePath)
         .putData(bytes, SettableMetadata(contentType: contentType));
-    return storagePath;
+    try {
+      await task.timeout(const Duration(seconds: 90));
+      return storagePath;
+    } on TimeoutException {
+      unawaited(task.cancel().catchError((_) => false));
+      throw DecisionFailure(
+        'انتهت مهلة رفع الملف. تأكد من استقرار الإنترنت وحاول مرة أخرى.',
+      );
+    } on FirebaseException catch (e) {
+      if (e.code == 'unauthorized' || e.code == 'unauthenticated') {
+        throw DecisionFailure(
+          'لا توجد صلاحية لرفع هذا الملف. تأكد من تسجيل الدخول بحساب الدكتور أو الأدمن.',
+        );
+      }
+      throw DecisionFailure(
+        'فشل رفع الملف (${e.code}). حاول مرة أخرى.',
+      );
+    }
   }
 
   /// Full lecture creation for the Add New Lecture form: resolves the
@@ -944,7 +973,8 @@ class SubjectDetailsController {
         'storage_path': storagePath,
         'storage_provider':
             resource.fileBytes != null ? 'firebase' : null,
-        'resource_url': resource.type == 'external_link'
+        'resource_url': (resource.type == 'external_link' ||
+                (resource.type == 'pdf' && resource.fileBytes == null))
             ? (resource.externalUrl ?? '')
             : '',
         'thumbnail': null,
@@ -1246,7 +1276,8 @@ class SubjectDetailsController {
         'storage_path': storagePath,
         'storage_provider':
             resource.fileBytes != null ? 'firebase' : null,
-        'resource_url': resource.type == 'external_link'
+        'resource_url': (resource.type == 'external_link' ||
+                (resource.type == 'pdf' && resource.fileBytes == null))
             ? (resource.externalUrl ?? '')
             : '',
         'thumbnail': null,
