@@ -848,6 +848,7 @@ class SubjectDetailsController {
     required String contentType,
     required String lectureId,
     required String resourceId,
+    void Function(double progress, int sentBytes, int totalBytes)? onProgress,
   }) async {
     if (bytes.lengthInBytes > 50 * 1024 * 1024) {
       throw DecisionFailure('حجم الملف يتجاوز الحد الأقصى المسموح (50MB).');
@@ -865,29 +866,90 @@ class SubjectDetailsController {
         'lecture_resources/$lectureId/$resourceId/$safeName';
     final FirebaseStorage storage = FirebaseStorage.instance;
     try {
-      storage.setMaxUploadRetryTime(const Duration(seconds: 25));
-      storage.setMaxOperationRetryTime(const Duration(seconds: 25));
+      storage.setMaxUploadRetryTime(const Duration(seconds: 30));
+      storage.setMaxOperationRetryTime(const Duration(seconds: 30));
     } catch (_) {}
+
+    final int totalBytes = bytes.lengthInBytes;
+    onProgress?.call(0.0, 0, totalBytes);
+
     final UploadTask task = storage
         .ref(storagePath)
         .putData(bytes, SettableMetadata(contentType: contentType));
+
+    final Completer<void> done = Completer<void>();
+    int lastSent = -1;
+    Timer? stallTimer;
+
+    void resetStallTimer() {
+      stallTimer?.cancel();
+      stallTimer = Timer(const Duration(seconds: 40), () {
+        if (done.isCompleted) return;
+        unawaited(task.cancel().catchError((_) => false));
+        final int pct =
+            totalBytes > 0 && lastSent > 0 ? ((lastSent / totalBytes) * 100).round() : 0;
+        done.completeError(
+          DecisionFailure(
+            'توقف رفع الملف عند $pct%. تأكد من استقرار الإنترنت وحاول مرة أخرى.',
+          ),
+        );
+      });
+    }
+
+    resetStallTimer();
+    final StreamSubscription<TaskSnapshot> sub = task.snapshotEvents.listen(
+      (TaskSnapshot snap) {
+        final int sent = snap.bytesTransferred;
+        final int total = snap.totalBytes > 0 ? snap.totalBytes : totalBytes;
+        if (sent > lastSent) {
+          lastSent = sent;
+          resetStallTimer();
+        }
+        if (total > 0) {
+          onProgress?.call((sent / total).clamp(0.0, 1.0), sent, total);
+        }
+        if (snap.state == TaskState.success && !done.isCompleted) {
+          done.complete();
+        }
+      },
+      onError: (Object error, StackTrace st) {
+        if (!done.isCompleted) {
+          done.completeError(error, st);
+        }
+      },
+    );
+
+    unawaited(
+      task.then<void>(
+        (_) {
+          if (!done.isCompleted) done.complete();
+        },
+        onError: (Object error, StackTrace st) {
+          if (!done.isCompleted) done.completeError(error, st);
+        },
+      ),
+    );
+
     try {
-      await task.timeout(const Duration(seconds: 90));
+      await done.future;
+      onProgress?.call(1.0, totalBytes, totalBytes);
       return storagePath;
-    } on TimeoutException {
-      unawaited(task.cancel().catchError((_) => false));
-      throw DecisionFailure(
-        'انتهت مهلة رفع الملف. تأكد من استقرار الإنترنت وحاول مرة أخرى.',
-      );
+    } on DecisionFailure {
+      rethrow;
     } on FirebaseException catch (e) {
       if (e.code == 'unauthorized' || e.code == 'unauthenticated') {
         throw DecisionFailure(
-          'لا توجد صلاحية لرفع هذا الملف. تأكد من تسجيل الدخول بحساب الدكتور أو الأدمن.',
+          'لا توجد صلاحية لرفع هذا الملف (${e.code}). أعد تسجيل الدخول وحاول مرة أخرى.',
         );
       }
       throw DecisionFailure(
-        'فشل رفع الملف (${e.code}). حاول مرة أخرى.',
+        'فشل رفع الملف (${e.code}): ${e.message ?? 'حاول مرة أخرى.'}',
       );
+    } catch (e) {
+      throw DecisionFailure('تعذر رفع الملف: $e');
+    } finally {
+      stallTimer?.cancel();
+      await sub.cancel();
     }
   }
 
@@ -916,6 +978,7 @@ class SubjectDetailsController {
     required List<NewLectureResource> resources,
     required Map<String, bool> accessByStudent,
     String? actorId,
+    void Function(double progress, int sentBytes, int totalBytes)? onUploadProgress,
   }) async {
     final String resolvedActor = resolveActorId(actorId);
     final String sectionId =
@@ -958,6 +1021,7 @@ class SubjectDetailsController {
           contentType: resource.contentType ?? 'application/octet-stream',
           lectureId: lectureRef.id,
           resourceId: resourceRef.id,
+          onProgress: onUploadProgress,
         );
       }
       batch.set(resourceRef, <String, Object?>{
@@ -1194,6 +1258,7 @@ class SubjectDetailsController {
     List<UpdatedLectureResource> updatedResources = const <UpdatedLectureResource>[],
     required Map<String, bool> accessByStudent,
     String? actorId,
+    void Function(double progress, int sentBytes, int totalBytes)? onUploadProgress,
   }) async {
     final String resolvedActor = resolveActorId(actorId);
     // The lecture's subject scopes every new resource row for the
@@ -1261,6 +1326,7 @@ class SubjectDetailsController {
           contentType: resource.contentType ?? 'application/octet-stream',
           lectureId: lectureId,
           resourceId: resourceRef.id,
+          onProgress: onUploadProgress,
         );
       }
       batch.set(resourceRef, <String, Object?>{
@@ -1301,6 +1367,7 @@ class SubjectDetailsController {
           contentType: resource.contentType ?? 'application/octet-stream',
           lectureId: lectureId,
           resourceId: resource.id,
+          onProgress: onUploadProgress,
         );
       }
       final Map<String, Object?> updateFields = <String, Object?>{

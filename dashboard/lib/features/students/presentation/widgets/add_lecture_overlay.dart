@@ -246,6 +246,8 @@ class _AddLectureOverlayState extends ConsumerState<AddLectureOverlay> {
   bool _scheduleTouched = false;
 
   bool _saving = false;
+  double? _uploadProgress;
+  String? _uploadStatusText;
   String? _formError;
 
   /// Staged lecture resources for this dialog session. Starts empty;
@@ -1281,8 +1283,19 @@ class _AddLectureOverlayState extends ConsumerState<AddLectureOverlay> {
   }) async {
     setState(() {
       _saving = true;
+      _uploadProgress = null;
+      _uploadStatusText = null;
       _formError = null;
     });
+    void handleUploadProgress(double progress, int sentBytes, int totalBytes) {
+      if (!mounted) return;
+      final int pct = (progress * 100).round().clamp(0, 100);
+      setState(() {
+        _uploadProgress = progress;
+        _uploadStatusText =
+            'جارٍ رفع الملف... $pct% (${formatUploadByteSize(sentBytes)} / ${formatUploadByteSize(totalBytes)})';
+      });
+    }
     try {
       final DashboardSession? session =
           ref.read(sessionProvider).maybeWhen(
@@ -1307,6 +1320,7 @@ class _AddLectureOverlayState extends ConsumerState<AddLectureOverlay> {
               updatedResources: _commitUpdatedResources(),
               accessByStudent: Map<String, bool>.from(_accessByStudent),
               actorId: actorId,
+              onUploadProgress: handleUploadProgress,
             );
       } else {
         await ref.read(subjectDetailsControllerProvider).createLectureFull(
@@ -1321,6 +1335,7 @@ class _AddLectureOverlayState extends ConsumerState<AddLectureOverlay> {
               resources: _commitResources(),
               accessByStudent: Map<String, bool>.from(_accessByStudent),
               actorId: actorId,
+              onUploadProgress: handleUploadProgress,
             );
       }
       if (!mounted) return;
@@ -1330,13 +1345,17 @@ class _AddLectureOverlayState extends ConsumerState<AddLectureOverlay> {
       if (!mounted) return;
       setState(() {
         _saving = false;
+        _uploadProgress = null;
+        _uploadStatusText = null;
         _formError = failure.message;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _formError = 'Could not save the lecture. Please try again.';
+        _uploadProgress = null;
+        _uploadStatusText = null;
+        _formError = 'Could not save the lecture. Please try again. ($e)';
       });
     }
   }
@@ -1895,6 +1914,42 @@ class _AddLectureOverlayState extends ConsumerState<AddLectureOverlay> {
                           ),
                         ),
                       ),
+                      if (_saving && _uploadStatusText != null) ...[
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: 340,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(999),
+                                child: LinearProgressIndicator(
+                                  value: _uploadProgress,
+                                  minHeight: 6,
+                                  backgroundColor: const Color(0xFFE5E7EB),
+                                  valueColor: const AlwaysStoppedAnimation<Color>(
+                                    Color(0xFF111827),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Directionality(
+                                textDirection: TextDirection.rtl,
+                                child: Text(
+                                  _uploadStatusText!,
+                                  style: const TextStyle(
+                                    fontFamily: 'Google Sans Flex',
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: Color(0xFF374151),
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       if (_formError != null) ...[
                         const SizedBox(height: 12),
                         Text(

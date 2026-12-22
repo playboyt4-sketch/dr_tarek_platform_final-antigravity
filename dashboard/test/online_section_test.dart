@@ -99,6 +99,7 @@ class FakeOnlineLectureController implements SubjectDetailsController {
     required List<NewLectureResource> resources,
     required Map<String, bool> accessByStudent,
     String? actorId,
+    void Function(double progress, int sentBytes, int totalBytes)? onUploadProgress,
   }) async {
     created.add(<String, Object?>{
       'subjectId': subjectId,
@@ -135,6 +136,7 @@ class FakeOnlineLectureController implements SubjectDetailsController {
     required String contentType,
     required String lectureId,
     required String resourceId,
+    void Function(double progress, int sentBytes, int totalBytes)? onProgress,
   }) async =>
       'lecture_resources/$lectureId/$resourceId/$fileName';
 
@@ -175,6 +177,7 @@ class FakeOnlineLectureController implements SubjectDetailsController {
         const <UpdatedLectureResource>[],
     required Map<String, bool> accessByStudent,
     String? actorId,
+    void Function(double progress, int sentBytes, int totalBytes)? onUploadProgress,
   }) async {}
 }
 

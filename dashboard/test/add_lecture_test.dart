@@ -50,6 +50,7 @@ class FakeLectureController implements SubjectDetailsController {
     required List<NewLectureResource> resources,
     required Map<String, bool> accessByStudent,
     String? actorId,
+    void Function(double progress, int sentBytes, int totalBytes)? onUploadProgress,
   }) async {
     if (failCreate) throw DecisionFailure('Rules deny lecture writes.');
     created.add(<String, Object?>{
@@ -88,6 +89,7 @@ class FakeLectureController implements SubjectDetailsController {
     required String contentType,
     required String lectureId,
     required String resourceId,
+    void Function(double progress, int sentBytes, int totalBytes)? onProgress,
   }) async =>
       'lecture_resources/$lectureId/$resourceId/$fileName';
 
@@ -128,6 +130,7 @@ class FakeLectureController implements SubjectDetailsController {
         const <UpdatedLectureResource>[],
     required Map<String, bool> accessByStudent,
     String? actorId,
+    void Function(double progress, int sentBytes, int totalBytes)? onUploadProgress,
   }) async {}
 }
 
