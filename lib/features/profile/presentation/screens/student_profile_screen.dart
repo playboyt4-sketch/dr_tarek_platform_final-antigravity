@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -191,6 +193,7 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
     required DashboardSubject subject,
     required String planLabel,
   }) {
+    final isIosApp = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
     final nextTierText = planLabel == 'FREE'
         ? 'يمكنك الترقية إلى باقة Pro أو Max لهذه المادة.'
         : 'يمكنك الترقية إلى باقة Max لهذه المادة.';
@@ -217,10 +220,10 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
                         color: AppColors.primary,
                       ),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'ترقية اشتراك المادة',
-                          style: TextStyle(
+                          isIosApp ? 'حالة تفعيل المادة' : 'ترقية اشتراك المادة',
+                          style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
                           ),
@@ -243,19 +246,25 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'الباقة الحالية: $planLabel — $nextTierText',
+                    isIosApp
+                        ? 'الحالة الحالية: $planLabel'
+                        : 'الباقة الحالية: $planLabel — $nextTierText',
                     style: TextStyle(
                       fontSize: 13,
                       color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(height: 12),
-                  const Text(
-                    'لترقية اشتراكك وتفعيله فوراً بعد تأكيد الدفع، تواصل مع إدارة المنصة:',
-                    style: TextStyle(fontSize: 14, height: 1.5),
+                  Text(
+                    isIosApp
+                        ? 'تُدار صلاحيات المواد والعضويات مباشرة من خلال إدارة السنتر التعليمي.'
+                        : 'لترقية اشتراكك وتفعيله فوراً بعد تأكيد الدفع، تواصل مع إدارة المنصة:',
+                    style: const TextStyle(fontSize: 14, height: 1.5),
                   ),
-                  const SizedBox(height: 12),
-                  const CenterPhoneActions(phoneNumber: kGuestWallContact),
+                  if (!isIosApp) ...[
+                    const SizedBox(height: 12),
+                    const CenterPhoneActions(phoneNumber: kGuestWallContact),
+                  ],
                 ],
               ),
             ),
@@ -391,6 +400,7 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
                 TextField(
                   controller: passwordController,
                   obscureText: obscurePassword,
+                  onChanged: (_) => setDialogState(() {}),
                   decoration: InputDecoration(
                     labelText: l10n.deleteAccountPasswordLabel,
                     border: const OutlineInputBorder(),

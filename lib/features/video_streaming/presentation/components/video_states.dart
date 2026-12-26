@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../membership/presentation/widgets/center_phone_actions.dart';
@@ -305,6 +307,7 @@ class VideoUpgradePrompt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isIosApp = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
     final content = selectUpgradePromptContent(
       windowBlocked: controller.dailyWindowBlocked,
       previewAudience: controller.previewAudience,
@@ -320,8 +323,11 @@ class VideoUpgradePrompt extends StatelessWidget {
       UpgradeWallKind.deviceNotAuthorized => kDeviceBlockedWallTitle,
       UpgradeWallKind.previewMinutes =>
         'انتهت الدقائق المجانية المسموح بها لهذه المحاضرة.',
-      UpgradeWallKind.genericPaid => 'هذا المحتوى متاح لمشتركي الباقة المدفوعة.',
+      UpgradeWallKind.genericPaid => isIosApp
+          ? kGuestWallTitle
+          : 'هذا المحتوى متاح لمشتركي الباقة المدفوعة.',
     };
+    final showUpgradeButton = content.showProAction && !isIosApp;
     return Positioned.fill(
       child: Container(
         color: Colors.black87,
@@ -342,8 +348,9 @@ class VideoUpgradePrompt extends StatelessWidget {
               ),
             ),
             // Guest zero-preview: enrollment contact instead of any
-            // upgrade action.
-            if (content.kind == UpgradeWallKind.guestCenterOnly) ...[
+            // upgrade action (hidden on iOS to comply with App Store 3.1.1).
+            if (content.kind == UpgradeWallKind.guestCenterOnly &&
+                !isIosApp) ...[
               const SizedBox(height: 8),
               const Text(
                 kGuestWallMessage,
@@ -356,6 +363,16 @@ class VideoUpgradePrompt extends StatelessWidget {
                 darkSurface: true,
               ),
             ],
+            if (isIosApp &&
+                content.kind != UpgradeWallKind.deviceNotAuthorized &&
+                content.kind != UpgradeWallKind.window) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'تُدار صلاحيات المواد والعضويات مباشرة من خلال إدارة السنتر التعليمي.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+            ],
             // §12 nicety: remaining time on the currently-open video.
             if (windowLine != null) ...[
               const SizedBox(height: 8),
@@ -365,7 +382,7 @@ class VideoUpgradePrompt extends StatelessWidget {
                 style: const TextStyle(color: Colors.white70, fontSize: 13),
               ),
             ],
-            if (content.showProAction) ...[
+            if (showUpgradeButton) ...[
               const SizedBox(height: 20),
               Row(
                 mainAxisSize: MainAxisSize.min,
@@ -402,7 +419,7 @@ class VideoUpgradePrompt extends StatelessWidget {
                 ],
               ),
             ],
-            if (!content.showProAction) ...[
+            if (!showUpgradeButton) ...[
               const SizedBox(height: 20),
               OutlinedButton(
                 style: OutlinedButton.styleFrom(

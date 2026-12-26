@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -20,6 +22,7 @@ Future<void> showDownloadUpgradeSheet(
   required String title,
   String? currentPlanLabel,
 }) {
+  final isIosApp = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -43,10 +46,12 @@ Future<void> showDownloadUpgradeSheet(
                       color: AppColors.primary,
                     ),
                     const SizedBox(width: 8),
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        'تحميل المحاضرات متاح لـ Pro و Max',
-                        style: TextStyle(
+                        isIosApp
+                            ? 'المشاهدة بدون إنترنت'
+                            : 'تحميل المحاضرات متاح لـ Pro و Max',
+                        style: const TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w800,
                         ),
@@ -71,15 +76,19 @@ Future<void> showDownloadUpgradeSheet(
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'باقتك الحالية (${currentPlanLabel ?? 'FREE'}) لا تشمل تحميل الفيديو أوفلاين. للترقية إلى Pro أو Max وتفعيل التحميل فوراً تواصل معنا:',
+                  isIosApp
+                      ? 'ميزة المشاهدة بدون إنترنت متاحة لحسابات طلاب السنتر المفعّلة. تُدار صلاحيات الحساب مباشرة من خلال إدارة السنتر التعليمي.'
+                      : 'باقتك الحالية (${currentPlanLabel ?? 'FREE'}) لا تشمل تحميل الفيديو أوفلاين. للترقية إلى Pro أو Max وتفعيل التحميل فوراً تواصل معنا:',
                   style: TextStyle(
                     fontSize: 13.5,
                     height: 1.5,
                     color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 14),
-                const CenterPhoneActions(phoneNumber: kGuestWallContact),
+                if (!isIosApp) ...[
+                  const SizedBox(height: 14),
+                  const CenterPhoneActions(phoneNumber: kGuestWallContact),
+                ],
               ],
             ),
           ),

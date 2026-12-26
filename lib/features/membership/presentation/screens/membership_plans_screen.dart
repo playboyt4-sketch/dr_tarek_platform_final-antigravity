@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -85,14 +87,22 @@ class MembershipPlansScreen extends ConsumerWidget {
               },
             ),
             const SizedBox(height: AppSpacing.xl),
-            const _InfoCard(
-              icon: Icons.support_agent_rounded,
-              message:
-                  'لتفعيل اشتراك أو ترقيته أو تجديده، تواصل مع إدارة المنصة '
-                  'وسيتم التفعيل بعد تأكيد الدفع.',
-              phoneNumber: '01098282915',
-              tone: _InfoTone.info,
-            ),
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS)
+              const _InfoCard(
+                icon: Icons.info_outline_rounded,
+                message:
+                    'تُدار صلاحيات المواد والعضويات مباشرة من خلال إدارة السنتر التعليمي.',
+                tone: _InfoTone.info,
+              )
+            else
+              const _InfoCard(
+                icon: Icons.support_agent_rounded,
+                message:
+                    'لتفعيل اشتراك أو ترقيته أو تجديده، تواصل مع إدارة المنصة '
+                    'وسيتم التفعيل بعد تأكيد الدفع.',
+                phoneNumber: '01098282915',
+                tone: _InfoTone.info,
+              ),
           ],
         ),
       ),
