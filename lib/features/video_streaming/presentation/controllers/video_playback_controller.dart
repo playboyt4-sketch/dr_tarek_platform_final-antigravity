@@ -211,6 +211,7 @@ class VideoPlaybackController extends ChangeNotifier {
   bool _firstFrameLogged = false;  DateTime? _lastProgressSave;
   DateTime? _lastCloudSave;
   DateTime? _sourceExpiresAt;
+  DateTime? _lastSourceRefreshAttemptAt;
   DateTime? _bufferingStartedAt;
   // Set once a buffering downgrade has been attempted for the active engine
   // load: every downgrade is a full engine rebuild, so an unguarded trigger
@@ -342,16 +343,26 @@ class VideoPlaybackController extends ChangeNotifier {
       debugPrint(
         '[VIDEO-DIAG] player initialize start userId=$userId subjectId=$subjectId lectureId=$lectureId',
       );
-      if (preferOffline && !kIsWeb) {
-        final offlinePath = await _resolveLocalOfflinePath();
-        if (_disposed || operation != _operationId) return;
-        if (offlinePath != null) {
-          await _loadOfflineEngine(
-            operation: operation,
-            filePath: offlinePath,
-            autoplay: true,
-          );
-          return;
+      if (!kIsWeb) {
+        var shouldTryOfflineFirst = preferOffline;
+        if (!shouldTryOfflineFirst) {
+          try {
+            final connectivity = await Connectivity().checkConnectivity();
+            shouldTryOfflineFirst = connectivity.isEmpty ||
+                connectivity.every((c) => c == ConnectivityResult.none);
+          } catch (_) {}
+        }
+        if (shouldTryOfflineFirst) {
+          final offlinePath = await _resolveLocalOfflinePath();
+          if (_disposed || operation != _operationId) return;
+          if (offlinePath != null) {
+            await _loadOfflineEngine(
+              operation: operation,
+              filePath: offlinePath,
+              autoplay: true,
+            );
+            return;
+          }
         }
       }
       // Startup latency: entitlement (membership reads) and the lecture
@@ -736,6 +747,7 @@ class VideoPlaybackController extends ChangeNotifier {
   }) async {
     _dropSession();
     isPlayingOffline = true;
+    _sourceExpiresAt = null;
     _firstFrameLogged = false;
     _bufferingStartedAt = null;
     _downgradedThisEngine = false;
@@ -804,6 +816,7 @@ class VideoPlaybackController extends ChangeNotifier {
   Future<void> _loadEngine({
     required int operation,
     Duration? positionToRestore,
+    bool preserveLivePositionOnSwap = false,
     Future<PlaybackProgressRecord?>? resumeFuture,
     required bool autoplay,
   }) async {
@@ -917,6 +930,12 @@ class VideoPlaybackController extends ChangeNotifier {
     }
 
     final previous = _engine;
+    final livePositionBeforeSwap =
+        preserveLivePositionOnSwap &&
+                previous != null &&
+                previous.value.isInitialized
+            ? previous.value.position
+            : null;
     previous?.removeListener(_onEngineUpdate);
     _engine = null;
     await previous?.dispose();
@@ -976,9 +995,10 @@ class VideoPlaybackController extends ChangeNotifier {
       _resumeRecord = resumeRecord;
       showResumePrompt = false;
     }
-    final effectiveRestore = adoptedSession != null
-        ? adoptedSession.position
-        : resumeRecord?.position ?? positionToRestore;
+    final effectiveRestore = livePositionBeforeSwap ??
+        (adoptedSession != null
+            ? adoptedSession.position
+            : resumeRecord?.position ?? positionToRestore);
     if (effectiveRestore != null && effectiveRestore > Duration.zero) {
       await next.seekTo(
         ProgressMath.clampPosition(effectiveRestore, next.value.duration),
@@ -1162,17 +1182,24 @@ class VideoPlaybackController extends ChangeNotifier {
         const Duration(seconds: 3)) {
       unawaited(_persistProgress(forceCloud: false));
     }
-    if (_sourceExpiresAt != null &&
-        _sourceExpiresAt!.difference(DateTime.now()) <=
-            const Duration(seconds: 60)) {
-      unawaited(_refreshSourceSilently());
+    if (!isPlayingOffline &&
+        _sourceExpiresAt != null &&
+        _sourceExpiresAt!.difference(now) <= const Duration(seconds: 60)) {
+      final lastAttempt = _lastSourceRefreshAttemptAt;
+      if (lastAttempt == null ||
+          now.difference(lastAttempt) >= const Duration(seconds: 30)) {
+        unawaited(_refreshSourceSilently());
+      }
     }
     _notify();
   }
 
   Future<void> _refreshSourceSilently() async {
-    if (_disposed || _refreshingSource || _resource == null) return;
+    if (_disposed || _refreshingSource || _resource == null || isPlayingOffline) {
+      return;
+    }
     _refreshingSource = true;
+    _lastSourceRefreshAttemptAt = DateTime.now();
     final operation = ++_operationId;
     final restorePosition = position;
     final wasPlaying = isPlaying;
@@ -1180,10 +1207,11 @@ class VideoPlaybackController extends ChangeNotifier {
       await _loadEngine(
         operation: operation,
         positionToRestore: restorePosition,
+        preserveLivePositionOnSwap: true,
         autoplay: wasPlaying,
       );
     } catch (_) {
-      // Keep the current player alive; the regular retry path handles hard failures.
+      // Keep the current player alive; cooldown prevents retry storms.
     } finally {
       _refreshingSource = false;
     }
@@ -1477,6 +1505,31 @@ class VideoPlaybackController extends ChangeNotifier {
     playbackStatus = PlayerPlaybackStatus.loading;
     _notify();
     try {
+      // If we are offline (or switching while in Offline Mode) and the target
+      // episode has a valid local offline copy, play it directly without
+      // touching the network.
+      if (!kIsWeb) {
+        final offlinePath = await _resolveLocalOfflinePath();
+        if (_disposed || operation != _operationId) return;
+        if (offlinePath != null) {
+          var useOffline = isPlayingOffline;
+          if (!useOffline) {
+            try {
+              final connectivity = await Connectivity().checkConnectivity();
+              useOffline = connectivity.isEmpty ||
+                  connectivity.every((c) => c == ConnectivityResult.none);
+            } catch (_) {}
+          }
+          if (useOffline) {
+            await _loadOfflineEngine(
+              operation: operation,
+              filePath: offlinePath,
+              autoplay: shouldPlay,
+            );
+            return;
+          }
+        }
+      }
       // Entitlement-first gate (parity with initialize/retry): the active
       // subject's subscription is confirmed BEFORE any signed-URL issuance
       // below, so an episode switch never mints a Bunny URL for a student

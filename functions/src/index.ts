@@ -5395,7 +5395,12 @@ export const generateBunnySignedUrl = onCall({
 
   const template = bunnyLibrary.playbackUrlTemplate;
   const secret = bunnyLibrary.tokenKey;
-  const expires = Math.floor(Date.now() / 1000) + 300;
+  // Use a 4-hour directory token for Full playback so HLS lectures play
+  // uninterrupted without mid-lecture engine teardown/reload every 4 minutes
+  // (300s TTL caused a 1-2s pause every 4 minutes on every video). Guest
+  // previews stay short-lived (30m) while still avoiding mid-preview reloads.
+  const urlTtlSeconds = isGuestAccess ? 30 * 60 : 4 * 60 * 60;
+  const expires = Math.floor(Date.now() / 1000) + urlTtlSeconds;
   // Accept every historical placeholder spelling so a misconfigured
   // template fails loudly instead of emitting a URL with `{...}` in it.
   let rawUrl = template

@@ -1076,6 +1076,10 @@ class _LecturesBody extends ConsumerWidget {
                       ? null
                       : () async {
                           if (!_claimVideoPush()) return;
+                          final dl =
+                              ref.read(videoDownloadControllerProvider)[lecture.id];
+                          final hasOfflineVideo =
+                              dl?.isDownloaded == true && dl?.isVideo == true;
                           // Single-route contract: tap pushes DIRECTLY to the
                           // full-screen player route — no intermediate screen.
                           await Navigator.of(context).push(
@@ -1085,6 +1089,7 @@ class _LecturesBody extends ConsumerWidget {
                                 initialEpisode: lecture,
                                 episodes: items,
                                 seasons: seasons,
+                                preferOffline: hasOfflineVideo,
                                 loadEpisodes: (id) => ref.read(
                                   sectionLecturesProvider(id).future,
                                 ),

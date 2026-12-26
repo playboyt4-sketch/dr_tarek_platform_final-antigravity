@@ -58,6 +58,9 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
   VideoPlaybackController? _controller;
   Timer? _hideControlsTimer;
   bool _initializingController = false;
+  bool _wasPlaying = false;
+  bool _wereControlsVisible = false;
+  String? _lastSyncedLectureId;
   OpenableLectureDocument? _floatingPdf;
 
   @override
@@ -133,18 +136,31 @@ class _VideoStreamingScreenState extends ConsumerState<VideoStreamingScreen>
 
   void _onControllerChanged() {
     if (!mounted) return;
-    if (_controller?.isPlaying == true) _scheduleHideControls();
-    final currentLectureId = _controller?.lectureId;
-    if (currentLectureId != null &&
-        ref.read(videoDownloadControllerProvider)[currentLectureId] == null) {
-      unawaited(
-        ref.read(videoDownloadControllerProvider.notifier).syncLectureStatus(
-              subjectId: widget.subjectId,
-              lectureId: currentLectureId,
-            ),
-      );
+    final controller = _controller;
+    if (controller == null) return;
+    final playingNow = controller.isPlaying;
+    final controlsNow = controller.controlsVisible;
+    if ((playingNow && !_wasPlaying) ||
+        (playingNow && controlsNow && !_wereControlsVisible)) {
+      _scheduleHideControls();
+    } else if (!playingNow && _wasPlaying) {
+      _hideControlsTimer?.cancel();
     }
-    setState(() {});
+    _wasPlaying = playingNow;
+    _wereControlsVisible = controlsNow;
+
+    final currentLectureId = controller.lectureId;
+    if (currentLectureId != _lastSyncedLectureId) {
+      _lastSyncedLectureId = currentLectureId;
+      if (ref.read(videoDownloadControllerProvider)[currentLectureId] == null) {
+        unawaited(
+          ref.read(videoDownloadControllerProvider.notifier).syncLectureStatus(
+                subjectId: widget.subjectId,
+                lectureId: currentLectureId,
+              ),
+        );
+      }
+    }
   }
 
   void _scheduleHideControls() {

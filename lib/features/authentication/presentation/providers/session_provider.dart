@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/di/auth_providers.dart';
 import '../../../../core/security/biometric_lock_service.dart';
+import '../../../device_binding/data/repositories/device_binding_repository_impl.dart';
 import '../../../device_binding/presentation/providers/device_binding_provider.dart';
 import '../../../membership/presentation/providers/membership_providers.dart';
 import '../../../subject_access/presentation/providers/subject_access_providers.dart';
@@ -70,6 +71,13 @@ class SessionController extends AsyncNotifier<SessionState> {
   Future<void> logout() async {
     ref.read(appLockStateProvider.notifier).onLogoutStarted();
     try {
+      final currentUserId = ref.read(authProvider).asData?.value?.id;
+      final deviceRepo = ref.read(deviceBindingRepositoryProvider);
+      if (currentUserId != null &&
+          currentUserId.isNotEmpty &&
+          deviceRepo is DeviceBindingRepositoryImpl) {
+        await deviceRepo.clearOfflineCache(userId: currentUserId);
+      }
       await ref.read(authProvider.notifier).logout();
       ref.invalidate(customClaimsProvider);
       ref.invalidate(deviceBindingProvider);
