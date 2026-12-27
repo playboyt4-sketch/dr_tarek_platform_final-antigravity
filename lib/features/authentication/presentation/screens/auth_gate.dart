@@ -17,7 +17,7 @@ import '../widgets/forced_password_change_screen.dart';
 
 import 'user_type_selection_screen.dart';
 
-enum AuthGateDestination { student, admin, owner, blocked }
+enum AuthGateDestination { student, admin, blocked }
 
 /// Maps any session error object into a localized, user-friendly message.
 /// Raw exception details are never shown to users.
@@ -30,7 +30,7 @@ AuthGateDestination authGateDestinationForRole(String role) {
   return switch (role.trim().toLowerCase()) {
     'student' => AuthGateDestination.student,
     'admin' => AuthGateDestination.admin,
-    'doctor' => AuthGateDestination.owner,
+    'doctor' => AuthGateDestination.admin,
     _ => AuthGateDestination.blocked,
   };
 }
@@ -71,8 +71,10 @@ class AuthGate extends ConsumerWidget {
           user.role,
         )) {
           AuthGateDestination.student => StudentHomeScreen(user: user),
-          AuthGateDestination.admin => AdminHomeScreen(user: user),
-          AuthGateDestination.owner => OwnerGradeSelectorScreen(user: user),
+          AuthGateDestination.admin =>
+            user.role.trim().toLowerCase() == 'doctor'
+                ? OwnerGradeSelectorScreen(user: user)
+                : AdminHomeScreen(user: user),
           AuthGateDestination.blocked => _SessionMessage(
             title: l10n.roleUnavailableTitle,
             message: l10n.roleUnavailableMessage(user.role),

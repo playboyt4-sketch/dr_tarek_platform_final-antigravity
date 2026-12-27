@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../features/admin/presentation/screens/admin_home_screen.dart';
+import '../../features/admin/presentation/screens/owner_grade_selector_screen.dart';
 import '../../features/authentication/domain/entities/session_state.dart';
 import '../../features/authentication/presentation/providers/session_provider.dart';
 import '../../features/authentication/presentation/screens/auth_gate.dart';
@@ -195,12 +196,16 @@ class _AdminHomeRoute extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final session = ref.watch(sessionProvider);
     return session.maybeWhen(
-      data: (state) =>
-          state is SessionAuthenticated &&
-                  authGateDestinationForRole(state.user.role) ==
-                      AuthGateDestination.admin
-              ? AdminHomeScreen(user: state.user)
-              : const UserTypeSelectionScreen(),
+      data: (state) {
+        if (state is SessionAuthenticated &&
+            authGateDestinationForRole(state.user.role) ==
+                AuthGateDestination.admin) {
+          return state.user.role.trim().toLowerCase() == 'doctor'
+              ? OwnerGradeSelectorScreen(user: state.user)
+              : AdminHomeScreen(user: state.user);
+        }
+        return const UserTypeSelectionScreen();
+      },
       orElse: () =>
           const Scaffold(backgroundColor: Color(0xFFFFFCF7)),
     );

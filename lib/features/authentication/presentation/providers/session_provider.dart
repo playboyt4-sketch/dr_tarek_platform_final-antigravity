@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/di/auth_providers.dart';
@@ -37,6 +39,7 @@ class SessionController extends AsyncNotifier<SessionState> {
     ).wait;
 
     if (claims == null || user == null) {
+      unawaited(ScreenGuard.setBypass(false));
       return const SessionUnauthenticated();
     }
 
@@ -66,6 +69,7 @@ class SessionController extends AsyncNotifier<SessionState> {
       }
     }
 
+    unawaited(ScreenGuard.setBypass(role == 'doctor'));
     return SessionAuthenticated(user: user, claims: claims);
   }
 
