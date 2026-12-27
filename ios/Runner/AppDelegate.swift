@@ -5,6 +5,7 @@ import Flutter
 @objc class AppDelegate: FlutterAppDelegate {
   private var blindView: UIView?
   private var screenGuardChannel: FlutterMethodChannel?
+  private var isBypassEnabled: Bool = false
 
   override func application(
     _ application: UIApplication,
@@ -63,11 +64,25 @@ import Flutter
     )
     screenGuardChannel?.setMethodCallHandler { [weak self] (call, result) in
       if call.method == "isRecording" {
-        if #available(iOS 11.0, *) {
+        if self?.isBypassEnabled == true {
+          result(false)
+        } else if #available(iOS 11.0, *) {
           result(UIScreen.main.isCaptured)
         } else {
           result(false)
         }
+      } else if call.method == "setBypass" {
+        let enabled = (call.arguments as? Bool) ?? false
+        self?.isBypassEnabled = enabled
+        DispatchQueue.main.async {
+          if enabled {
+            self?.removeSecurityShield()
+            self?.screenGuardChannel?.invokeMethod("onRecordingChanged", arguments: false)
+          } else {
+            self?.screenCaptureChanged()
+          }
+        }
+        result(true)
       } else {
         result(FlutterMethodNotImplemented)
       }
@@ -92,6 +107,11 @@ import Flutter
   }
 
   @objc private func screenCaptureChanged() {
+    if isBypassEnabled {
+      removeSecurityShield()
+      screenGuardChannel?.invokeMethod("onRecordingChanged", arguments: false)
+      return
+    }
     if #available(iOS 11.0, *) {
       let isCaptured = UIScreen.main.isCaptured
       if isCaptured {

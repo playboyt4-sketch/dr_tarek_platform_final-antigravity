@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../authentication/presentation/providers/auth_provider.dart';
 import '../../data/datasources/membership_remote_data_source.dart';
 import '../../data/repositories/membership_repository_impl.dart';
 import '../../../subject_access/presentation/providers/subject_access_providers.dart';
@@ -68,6 +69,33 @@ final activeSubscriptionProvider =
       MembershipSubscription?,
       ({String studentId, String subjectId})
     >((ref, params) {
+      final isOwnerDoctor = ref.watch(
+        authProvider.select(
+          (auth) => auth.asData?.value?.role.trim().toLowerCase() == 'doctor',
+        ),
+      );
+      if (isOwnerDoctor) {
+        return Stream.value(
+          MembershipSubscription(
+            id: 'owner_pro_${params.subjectId}',
+            studentId: params.studentId,
+            subjectId: params.subjectId,
+            planId: 'center_pro',
+            durationType: 'term',
+            status: 'active',
+            startDate: DateTime.now(),
+            endDate: null,
+            isFrozen: false,
+            frozenAt: null,
+            resumedAt: null,
+            isGifted: false,
+            giftedBy: null,
+            manuallyDisabled: false,
+            previousPlanId: null,
+            renewalCount: 0,
+          ),
+        );
+      }
       return ref
           .watch(membershipRepositoryProvider)
           .watchSubscription(

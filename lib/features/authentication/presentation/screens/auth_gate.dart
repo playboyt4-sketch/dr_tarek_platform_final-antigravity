@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../../core/errors/failure.dart';
 import '../../../../../core/errors/failure_messages.dart';
+import '../../../../../core/security/screen_guard.dart';
 import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../admin/presentation/screens/admin_home_screen.dart';
+import '../../../admin/presentation/screens/owner_grade_selector_screen.dart';
 import '../../../student_home/presentation/screens/student_home_screen.dart';
 import '../../domain/entities/auth_user.dart';
 import '../../domain/entities/session_state.dart';
@@ -13,7 +17,7 @@ import '../widgets/forced_password_change_screen.dart';
 
 import 'user_type_selection_screen.dart';
 
-enum AuthGateDestination { student, admin, blocked }
+enum AuthGateDestination { student, admin, owner, blocked }
 
 /// Maps any session error object into a localized, user-friendly message.
 /// Raw exception details are never shown to users.
@@ -26,7 +30,7 @@ AuthGateDestination authGateDestinationForRole(String role) {
   return switch (role.trim().toLowerCase()) {
     'student' => AuthGateDestination.student,
     'admin' => AuthGateDestination.admin,
-    'doctor' => AuthGateDestination.admin,
+    'doctor' => AuthGateDestination.owner,
     _ => AuthGateDestination.blocked,
   };
 }
@@ -39,6 +43,16 @@ class AuthGate extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
+    final isOwnerAuthenticated = sessionState.asData?.value is SessionAuthenticated &&
+        (sessionState.asData!.value as SessionAuthenticated)
+                .user
+                .role
+                .trim()
+                .toLowerCase() ==
+            'doctor';
+    if (ScreenGuard.isBypassed != isOwnerAuthenticated) {
+      unawaited(ScreenGuard.setBypass(isOwnerAuthenticated));
+    }
 
     return sessionState.when(
       loading: () => const Scaffold(backgroundColor: Color(0xFFFFFCF7)),
@@ -58,6 +72,7 @@ class AuthGate extends ConsumerWidget {
         )) {
           AuthGateDestination.student => StudentHomeScreen(user: user),
           AuthGateDestination.admin => AdminHomeScreen(user: user),
+          AuthGateDestination.owner => OwnerGradeSelectorScreen(user: user),
           AuthGateDestination.blocked => _SessionMessage(
             title: l10n.roleUnavailableTitle,
             message: l10n.roleUnavailableMessage(user.role),

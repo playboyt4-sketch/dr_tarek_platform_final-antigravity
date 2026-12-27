@@ -5038,7 +5038,10 @@ export const generateBunnySignedUrl = onCall({
   // ADR-004: no global plan is consulted. The student's type comes from
   // their own user document; the Subject's plan comes from that Subject's
   // subscription below; the device tier resolves server-side per Subject.
-  const issuerStudentType = getString(dataOf(issuerSnap.data()).student_type);
+  const issuerData = dataOf(issuerSnap.data());
+  const issuerRole = getString(issuerData.role)?.toLowerCase();
+  const isOwnerDoctor = issuerRole === "doctor" || request.auth?.token?.role === "doctor";
+  const issuerStudentType = getString(issuerData.student_type);
 
   if (resourceOutcome.status === "rejected") throw resourceOutcome.reason;
   const resourceSnap = resourceOutcome.value;
@@ -5131,7 +5134,7 @@ export const generateBunnySignedUrl = onCall({
     throw new HttpsError("not-found", "Lecture not found.");
   }
   const lecture = dataOf(lectureSnap.data());
-  if (!isLectureStudentVisible(lecture)) {
+  if (!isOwnerDoctor && !isLectureStudentVisible(lecture)) {
     throw new HttpsError("permission-denied", "This lecture is currently hidden.");
   }
   const lectureSubjectId = getString(lecture.subject_id);
@@ -5155,6 +5158,48 @@ export const generateBunnySignedUrl = onCall({
   if (authoritativeSubjectId && resolvedSubjectId !== authoritativeSubjectId) {
     throw new HttpsError("invalid-argument", "Subject does not match this video.");
   }
+
+  // Owner (doctor) Pro preview mode: full access across all grades and
+  // subjects without requiring student subject_assignments or subscriptions.
+  if (isOwnerDoctor) {
+    const bunnyLibrary = await resolveIssuanceBunnyLibrary(
+      resource,
+      getString(request.data?.libraryId),
+    );
+    const ownerQuality = requestedQuality?.toLowerCase() ?? "720p";
+    const expires = Math.floor(Date.now() / 1000) + 4 * 60 * 60;
+    let rawUrl = bunnyLibrary.playbackUrlTemplate
+      .replace("{video_id}", encodeURIComponent(videoId))
+      .replace("{videoId}", encodeURIComponent(videoId))
+      .replace("{id}", encodeURIComponent(videoId))
+      .replace("{quality}", encodeURIComponent(ownerQuality))
+      .replace("{res}", encodeURIComponent(ownerQuality));
+    const requestedFormat = getString(request.data?.format)?.toLowerCase();
+    if (requestedFormat === "mp4" && /playlist\.m3u8/i.test(rawUrl)) {
+      const mp4Rank = Math.min(qualityRank(ownerQuality), qualityRank("1080p"));
+      const mp4Quality = mp4QualityForRank(mp4Rank);
+      rawUrl = rawUrl.replace(/playlist\.m3u8/i, `play_${mp4Quality}.mp4`);
+    }
+    const url = new URL(rawUrl);
+    let outputUrl: string;
+    if (bunnyLibrary.tokenAuthMode === "unsigned") {
+      outputUrl = url.toString();
+    } else {
+      const directoryScope = `/${videoId}/`;
+      const token = hashVideoDirectoryToken(bunnyLibrary.tokenKey, directoryScope, expires);
+      outputUrl = new URL(
+        `${url.origin}/bcdn_token=${token}` +
+        `&token_path=${encodeURIComponent(directoryScope)}` +
+        `&expires=${expires}${url.pathname}`,
+      ).toString();
+    }
+    return {
+      url: outputUrl,
+      expiresAt: expires,
+      quality: ownerQuality,
+    };
+  }
+
   // The returned assignment snapshot is preserved below for the
   // request-scoped verifiedSubjectContext (same call, same verdict).
   const subjectAssignment = await requireEnabledSubjectAccess(userId, resolvedSubjectId);
@@ -6064,6 +6109,23 @@ export const generateProtectedPdfUrl = onCall(SECURE_CALL_OPTS, async (request) 
   if (!resourceId) throw new HttpsError("invalid-argument", "resourceId is required.");
   if (!deviceId) throw new HttpsError("invalid-argument", "deviceId is required.");
 
+  if (request.auth?.token?.role === "doctor") {
+    const resourceSnap = await db.collection("lecture_resources").doc(resourceId).get();
+    if (!resourceSnap.exists) throw new HttpsError("not-found", "Document resource not found.");
+    const resource = dataOf(resourceSnap.data());
+    const storagePath = getString(resource.storage_path) ?? getString(resource.resource_url);
+    if (!storagePath) throw new HttpsError("failed-precondition", "Document storage path is missing.");
+    if (storagePath.startsWith("http://") || storagePath.startsWith("https://")) {
+      return {url: storagePath, expiresAt: Date.now() + 60 * 60 * 1000, canDownload: true};
+    }
+    const [signedUrl] = await storage.bucket().file(storagePath).getSignedUrl({
+      action: "read",
+      expires: Date.now() + 60 * 60 * 1000,
+      responseDisposition: "inline",
+    });
+    return {url: signedUrl, expiresAt: Date.now() + 60 * 60 * 1000, canDownload: true};
+  }
+
   const ctx = await resolveDocumentAccess(userId, resourceId);
   // ADR-004: Guest devices never receive protected documents. The existing
   // permission-denied contract is reused; Full behavior below is unchanged.
@@ -6100,6 +6162,24 @@ export const generatePdfDownloadUrl = onCall(SECURE_CALL_OPTS, async (request) =
   const deviceId = normalizeDeviceId(request.data?.deviceId);
   if (!resourceId) throw new HttpsError("invalid-argument", "resourceId is required.");
   if (!deviceId) throw new HttpsError("invalid-argument", "deviceId is required.");
+
+  if (request.auth?.token?.role === "doctor") {
+    const resourceSnap = await db.collection("lecture_resources").doc(resourceId).get();
+    if (!resourceSnap.exists) throw new HttpsError("not-found", "Document resource not found.");
+    const resource = dataOf(resourceSnap.data());
+    const storagePath = getString(resource.storage_path) ?? getString(resource.resource_url);
+    if (!storagePath) throw new HttpsError("failed-precondition", "Document storage path is missing.");
+    if (storagePath.startsWith("http://") || storagePath.startsWith("https://")) {
+      return {url: storagePath, expiresAt: Date.now() + 60 * 60 * 1000};
+    }
+    const title = getString(resource.title) || "document";
+    const [signedUrl] = await storage.bucket().file(storagePath).getSignedUrl({
+      action: "read",
+      expires: Date.now() + 60 * 60 * 1000,
+      responseDisposition: `attachment; filename="${title}.pdf"`,
+    });
+    return {url: signedUrl, expiresAt: Date.now() + 60 * 60 * 1000};
+  }
 
   const ctx = await resolveDocumentAccess(userId, resourceId);
   // ADR-004: Guest devices never receive protected downloads.
@@ -6148,6 +6228,37 @@ export const getLectureResources = onCall({
   const lectureSnap = await db.collection("lectures").doc(lectureId).get();
   if (!lectureSnap.exists) throw new HttpsError("not-found", "Lecture not found.");
   const lecture = dataOf(lectureSnap.data());
+  if (request.auth?.token?.role === "doctor") {
+    const ownerResSnap = await db.collection("lecture_resources")
+      .where("lecture_id", "==", lectureId)
+      .where("is_visible", "==", true)
+      .orderBy("display_order")
+      .get();
+    const liveDocs = ownerResSnap.docs.filter((doc) => isServedLectureResource(dataOf(doc.data())));
+    const resources = await Promise.all(
+      liveDocs.map(async (doc) => {
+        const resource = dataOf(doc.data());
+        const media = await resolveVideoDisplayMedia(resource);
+        return {
+          id: doc.id,
+          resourceType: getString(resource.resource_type) ?? "attachment",
+          title: getString(resource.title) ?? getString(resource.resource_title) ?? "مورد تعليمي",
+          bunnyVideoId: getString(resource.bunny_video_id),
+          bunnyLibraryId: getString(resource.bunny_library_id),
+          storagePath: getString(resource.storage_path),
+          thumbnail: getString(resource.thumbnail),
+          thumbnailUrl: media.thumbnailUrl,
+          previewUrl: media.previewUrl,
+          thumbnailProvider: getString(resource.thumbnail_storage_provider) ??
+            getString(resource.thumbnailStorageProvider) ??
+            undefined,
+          duration: resource.duration,
+          displayOrder: typeof resource.display_order === "number" ? resource.display_order : 0,
+        };
+      }),
+    );
+    return {resources};
+  }
   if (!isLectureStudentVisible(lecture)) {
     throw new HttpsError("permission-denied", "This lecture is currently hidden.");
   }

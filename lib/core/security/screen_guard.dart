@@ -23,6 +23,49 @@ class ScreenGuard {
   static final ValueNotifier<bool> isRecording = ValueNotifier<bool>(false);
   static bool _initialized = false;
   static bool _lifecycleObserverRegistered = false;
+  static bool _bypassed = false;
+
+  static bool get isBypassed => _bypassed;
+
+  /// Enables or disables screen-capture protection at runtime (used strictly
+  /// for the platform Owner `doctor` account so the owner can record demos
+  /// and marketing videos). Always reset to `false` for students and on logout.
+  static Future<void> setBypass(bool bypass) async {
+    _bypassed = bypass;
+    if (kIsWeb) return;
+    if (!Platform.isIOS && !Platform.isAndroid) return;
+
+    try {
+      await _channel.invokeMethod('setBypass', bypass);
+    } catch (e) {
+      debugPrint('[ScreenGuard] setBypass channel error: $e');
+    }
+
+    if (bypass) {
+      isRecording.value = false;
+      try {
+        await ScreenProtector.preventScreenshotOff();
+      } catch (e) {
+        debugPrint('[ScreenGuard] preventScreenshotOff error: $e');
+      }
+      if (Platform.isIOS) {
+        try {
+          await ScreenProtector.protectDataLeakageOff();
+        } catch (e) {
+          debugPrint('[ScreenGuard] protectDataLeakageOff error: $e');
+        }
+      }
+    } else {
+      await _reapplyProtection();
+      if (Platform.isIOS) {
+        try {
+          await ScreenProtector.protectDataLeakageWithColor(Colors.black);
+        } catch (e) {
+          debugPrint('[ScreenGuard] protectDataLeakageWithColor error: $e');
+        }
+      }
+    }
+  }
 
   /// Initializes screen protection and screen recording observers.
   /// Must be called during app boot after [WidgetsFlutterBinding.ensureInitialized].
@@ -37,6 +80,10 @@ class ScreenGuard {
       // Listen to native MethodChannel events for immediate recording detection
       _channel.setMethodCallHandler((call) async {
         try {
+          if (_bypassed) {
+            isRecording.value = false;
+            return;
+          }
           final dynamic arg = call.arguments;
           if (arg is bool) {
             isRecording.value = arg;
@@ -51,6 +98,7 @@ class ScreenGuard {
 
       // Safely schedule screenshot prevention after the first frame renders
       WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (_bypassed) return;
         try {
           // Android: sets FLAG_SECURE on Window.
           // iOS: activates secure window overlay for screenshots.
@@ -61,19 +109,21 @@ class ScreenGuard {
       });
 
       if (Platform.isIOS) {
-        try {
-          // App switcher / multitasking preview concealment.
-          await ScreenProtector.protectDataLeakageWithColor(Colors.black);
-        } catch (e) {
-          debugPrint('[ScreenGuard] protectDataLeakageWithColor error: $e');
-        }
+        if (!_bypassed) {
+          try {
+            // App switcher / multitasking preview concealment.
+            await ScreenProtector.protectDataLeakageWithColor(Colors.black);
+          } catch (e) {
+            debugPrint('[ScreenGuard] protectDataLeakageWithColor error: $e');
+          }
 
-        try {
-          // Query initial screen recording / AirPlay mirroring state.
-          final bool initialCaptured = await ScreenProtector.isRecording();
-          isRecording.value = initialCaptured;
-        } catch (e) {
-          debugPrint('[ScreenGuard] isRecording query error: $e');
+          try {
+            // Query initial screen recording / AirPlay mirroring state.
+            final bool initialCaptured = await ScreenProtector.isRecording();
+            isRecording.value = initialCaptured;
+          } catch (e) {
+            debugPrint('[ScreenGuard] isRecording query error: $e');
+          }
         }
 
         try {
@@ -81,7 +131,7 @@ class ScreenGuard {
           ScreenProtector.addListener(
             null, // Screenshot callback not needed: OS layer blanks it out.
             (bool isCaptured) {
-              isRecording.value = isCaptured;
+              isRecording.value = _bypassed ? false : isCaptured;
             },
           );
         } catch (e) {
@@ -114,6 +164,10 @@ class ScreenGuard {
   }
 
   static Future<void> _reapplyProtection() async {
+    if (_bypassed) {
+      isRecording.value = false;
+      return;
+    }
     try {
       await ScreenProtector.preventScreenshotOn();
     } catch (e) {

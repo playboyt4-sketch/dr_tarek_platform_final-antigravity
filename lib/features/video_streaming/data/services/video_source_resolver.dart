@@ -1,4 +1,5 @@
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -695,6 +696,24 @@ class VideoEntitlementService implements VideoEntitlementGateway {
   }) async {
     debugPrint(
         '[VIDEO-DIAG] entitlement resolve start userId=$userId subjectId=$subjectId');
+    try {
+      final claims =
+          (await FirebaseAuth.instance.currentUser?.getIdTokenResult(false))
+              ?.claims;
+      if ((claims?['role'] as String?)?.trim().toLowerCase() == 'doctor') {
+        return const VideoEntitlement(
+          allowed: true,
+          allowedQualities: {
+            VideoQuality.q144,
+            VideoQuality.q240,
+            VideoQuality.q360,
+            VideoQuality.q480,
+            VideoQuality.q720,
+            VideoQuality.q1080,
+          },
+        );
+      }
+    } catch (_) {}
     late final MembershipSubscription? subscription;
     try {
       subscription = await membershipRepository.getSubscription(

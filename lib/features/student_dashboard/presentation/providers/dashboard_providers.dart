@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../admin/presentation/screens/owner_grade_selector_screen.dart';
 import '../../../authentication/presentation/providers/auth_provider.dart';
 import '../../data/datasources/dashboard_remote_data_source.dart';
 import '../../data/repositories/dashboard_repository_impl.dart';
@@ -21,11 +22,54 @@ final dashboardRepositoryProvider = Provider<DashboardRepository>((ref) {
 
 final dashboardSubjectsProvider = StreamProvider<List<DashboardSubject>>((ref) {
   ref.keepAlive();
+  final authUser = ref.watch(authProvider.select((auth) => auth.asData?.value));
+  final isOwnerDoctor = authUser?.role.trim().toLowerCase() == 'doctor';
+  if (isOwnerDoctor) {
+    final selectedGrade = ref.watch(ownerPreviewGradeProvider);
+    if (selectedGrade == null || selectedGrade.isEmpty) {
+      return Stream.value(const <DashboardSubject>[]);
+    }
+    return FirebaseFirestore.instance
+        .collection('subjects')
+        .where('grade', isEqualTo: selectedGrade)
+        .snapshots()
+        .map((snap) {
+      final list = <DashboardSubject>[];
+      for (final doc in snap.docs) {
+        final d = doc.data();
+        if (d['is_deleted'] == true || d['is_active'] == false) continue;
+        final title = ((d['title'] ?? d['name']) as String?)?.trim() ?? '';
+        if (title.isEmpty) continue;
+        final rawOrder = d['display_order'];
+        final order = rawOrder is num ? rawOrder.toInt() : 999;
+        final updatedAtRaw = d['updated_at'];
+        final updatedAt = updatedAtRaw is Timestamp ? updatedAtRaw.toDate() : null;
+        list.add(
+          DashboardSubject(
+            id: doc.id,
+            title: title,
+            subtitle: (d['description'] as String?)?.trim(),
+            thumbnailUrl: ((d['thumbnail_url'] ?? d['poster_url'] ?? d['cover_url'])
+                    as String?)
+                ?.trim(),
+            gradeKey: selectedGrade,
+            planKey: 'center_pro',
+            displayOrder: order,
+            updatedAt: updatedAt,
+            subjectAccessState: DashboardSubjectAccessState.enabled,
+            subscriptionState: DashboardSubscriptionState.active,
+            entitlementState: DashboardEntitlementState.ready,
+          ),
+        );
+      }
+      list.sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+      return list;
+    });
+  }
+
   // Watch authProvider user id so logging in/switching accounts re-subscribes
   // automatically, while still supporting direct FirebaseAuth sessions.
-  String? studentId = ref.watch(
-    authProvider.select((auth) => auth.asData?.value?.id),
-  );
+  String? studentId = authUser?.id;
   if (studentId == null) {
     try {
       studentId = FirebaseAuth.instance.currentUser?.uid;
