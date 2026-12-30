@@ -20,10 +20,15 @@ class ScreenGuard {
   static const MethodChannel _channel =
       MethodChannel('com.drtarek.platform/screen_guard');
 
+  /// TEMPORARY: Disabled while recording the Apple App Review demo video
+  /// (app launch -> registration -> login -> account deletion). Flip back to
+  /// `false` immediately after the video is captured.
+  static const bool kTemporaryGlobalBypassForAppStoreVideo = true;
+
   static final ValueNotifier<bool> isRecording = ValueNotifier<bool>(false);
   static bool _initialized = false;
   static bool _lifecycleObserverRegistered = false;
-  static bool _bypassed = false;
+  static bool _bypassed = kTemporaryGlobalBypassForAppStoreVideo;
 
   static bool get isBypassed => _bypassed;
 
@@ -31,17 +36,18 @@ class ScreenGuard {
   /// for the platform Owner `doctor` account so the owner can record demos
   /// and marketing videos). Always reset to `false` for students and on logout.
   static Future<void> setBypass(bool bypass) async {
-    _bypassed = bypass;
+    final effectiveBypass = kTemporaryGlobalBypassForAppStoreVideo || bypass;
+    _bypassed = effectiveBypass;
     if (kIsWeb) return;
     if (!Platform.isIOS && !Platform.isAndroid) return;
 
     try {
-      await _channel.invokeMethod('setBypass', bypass);
+      await _channel.invokeMethod('setBypass', effectiveBypass);
     } catch (e) {
       debugPrint('[ScreenGuard] setBypass channel error: $e');
     }
 
-    if (bypass) {
+    if (effectiveBypass) {
       isRecording.value = false;
       try {
         await ScreenProtector.preventScreenshotOff();

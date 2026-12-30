@@ -9,9 +9,8 @@ import android.view.WindowManager
 class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Strictly prevent screen capture, screen recording, and task-switcher previews
-        // for protected educational video and PDF content on the OS level.
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // TEMPORARY: FLAG_SECURE paused while recording the Apple App Review demo video.
+        // Re-enable window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) immediately after.
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

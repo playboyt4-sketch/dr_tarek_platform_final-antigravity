@@ -184,6 +184,7 @@ class _StudentProfileScreenState extends ConsumerState<StudentProfileScreen> {
   }
 
   static bool _isUpgradeEligible(String? planKey) {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) return false;
     final label = _planLabel(planKey);
     return label == 'FREE' || label == 'PRO';
   }

@@ -90,39 +90,36 @@ class OwnerGradeSelectorScreen extends ConsumerWidget {
             StudentHomeScreen(user: previewUser),
             Positioned(
               left: 14,
-              bottom: MediaQuery.paddingOf(context).bottom + 14,
-              child: SafeArea(
-                top: false,
-                child: Material(
-                  color: Colors.black.withValues(alpha: 0.72),
+              top: MediaQuery.paddingOf(context).top + 12,
+              child: Material(
+                color: Colors.black.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(999),
+                child: InkWell(
                   borderRadius: BorderRadius.circular(999),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () => Navigator.of(context).pop(),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.swap_horiz_rounded,
+                  onTap: () => Navigator.of(context).pop(),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.swap_horiz_rounded,
+                          color: Colors.white,
+                          size: 18,
+                        ),
+                        SizedBox(width: 6),
+                        Text(
+                          'تغيير الفرقة',
+                          style: TextStyle(
                             color: Colors.white,
-                            size: 18,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
                           ),
-                          SizedBox(width: 6),
-                          Text(
-                            'تغيير الفرقة',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -162,7 +159,7 @@ class OwnerGradeSelectorScreen extends ConsumerWidget {
                           ),
                           const SizedBox(height: 4),
                           const Text(
-                            'اختر الفرقة لمعاينة جميع المواد بباقة PRO',
+                            'اختر الفرقة لمعاينة جميع المواد بباقة MAX',
                             style: TextStyle(
                               fontSize: 13.5,
                               color: Color(0xFF6B7280),
@@ -203,7 +200,7 @@ class OwnerGradeSelectorScreen extends ConsumerWidget {
                       SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'وضع المالك مفعّل: تصوير وتسجيل الشاشة مسموح + جميع المواد مفتوحة PRO.',
+                          'وضع المالك مفعّل: تصوير وتسجيل الشاشة مسموح + جميع المواد مفتوحة MAX.',
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
@@ -265,7 +262,7 @@ class OwnerGradeSelectorScreen extends ConsumerWidget {
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
-                                        '${grade.englishTitle} • PRO Access',
+                                        '${grade.englishTitle} • MAX Access',
                                         style: TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.w600,

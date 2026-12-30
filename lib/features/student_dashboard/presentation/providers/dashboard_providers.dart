@@ -49,11 +49,13 @@ final dashboardSubjectsProvider = StreamProvider<List<DashboardSubject>>((ref) {
             id: doc.id,
             title: title,
             subtitle: (d['description'] as String?)?.trim(),
-            thumbnailUrl: ((d['thumbnail_url'] ?? d['poster_url'] ?? d['cover_url'])
-                    as String?)
+            thumbnailUrl: ((d['poster_url'] ??
+                    d['thumbnail_url'] ??
+                    d['image_url'] ??
+                    d['cover_url']) as String?)
                 ?.trim(),
             gradeKey: selectedGrade,
-            planKey: 'center_pro',
+            planKey: 'center_max',
             displayOrder: order,
             updatedAt: updatedAt,
             subjectAccessState: DashboardSubjectAccessState.enabled,

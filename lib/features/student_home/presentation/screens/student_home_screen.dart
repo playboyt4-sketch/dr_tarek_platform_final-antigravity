@@ -143,6 +143,9 @@ class _StudentHomeScreenState extends ConsumerState<StudentHomeScreen>
   /// per subject); without subjects it falls back to the student type
   /// (guest students show GUEST, never FREE).
   UserAvatarBadge _currentBadge(List<DashboardSubject>? items) {
+    if (widget.user.role.trim().toLowerCase() == 'doctor') {
+      return UserAvatarBadge.max;
+    }
     if (items != null && items.isNotEmpty) {
       final safe = _currentSubject.clamp(0, items.length - 1);
       final key = items[safe].planKey?.trim().toLowerCase();

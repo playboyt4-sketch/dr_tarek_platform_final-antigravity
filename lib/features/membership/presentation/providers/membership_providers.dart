@@ -77,10 +77,10 @@ final activeSubscriptionProvider =
       if (isOwnerDoctor) {
         return Stream.value(
           MembershipSubscription(
-            id: 'owner_pro_${params.subjectId}',
+            id: 'owner_max_${params.subjectId}',
             studentId: params.studentId,
             subjectId: params.subjectId,
-            planId: 'center_pro',
+            planId: 'center_max',
             durationType: 'term',
             status: 'active',
             startDate: DateTime.now(),
