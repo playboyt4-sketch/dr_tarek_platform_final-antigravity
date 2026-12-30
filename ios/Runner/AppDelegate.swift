@@ -5,9 +5,7 @@ import Flutter
 @objc class AppDelegate: FlutterAppDelegate {
   private var blindView: UIView?
   private var screenGuardChannel: FlutterMethodChannel?
-  // TEMPORARY: true while recording the Apple App Review demo video.
-  // Flip back to `false` right after the video is captured.
-  private var isBypassEnabled: Bool = true
+  private var isBypassEnabled: Bool = false
 
   override func application(
     _ application: UIApplication,

@@ -20,10 +20,9 @@ class ScreenGuard {
   static const MethodChannel _channel =
       MethodChannel('com.drtarek.platform/screen_guard');
 
-  /// TEMPORARY: Disabled while recording the Apple App Review demo video
-  /// (app launch -> registration -> login -> account deletion). Flip back to
-  /// `false` immediately after the video is captured.
-  static const bool kTemporaryGlobalBypassForAppStoreVideo = true;
+  /// Set to `false` in production: full screen protection is active for all
+  /// students, with runtime bypass enabled exclusively for the Owner (`doctor`).
+  static const bool kTemporaryGlobalBypassForAppStoreVideo = false;
 
   static final ValueNotifier<bool> isRecording = ValueNotifier<bool>(false);
   static bool _initialized = false;
